@@ -424,6 +424,13 @@ def validate_systemone(body):
     RequestValidationError when details is nonempty.
     """
     details = []
+    for field in ("images", "videos"):
+        if body.get(field) not in (None, []):
+            details.append(
+                field_error(
+                    [field], f"/v1/systemone is text-only and cannot use {field}"
+                )
+            )
     state = body.get("state", _MISSING)
     if state is _MISSING:
         details.append(field_error(["state"], "field required", "missing"))

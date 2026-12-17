@@ -388,6 +388,35 @@ class JudgmentTests(HarnessTestCase):
                 )
         self.assertEqual(runtime.requests, [])
 
+    def test_systemone_rejects_media_before_inference(self):
+        runtime = FakeRuntime(*(Plan(logits=(1.0, 0.0)) for _ in range(4)))
+        harness = self.harness(runtime, tokenizer=CharTokenizer(), max_context=8192)
+        body = {
+            "model": "test-model",
+            "state": {"images": ["metadata"]},
+            "questions": {"visible": {"type": "noul"}},
+        }
+        for media in (
+            {"images": ["red.png"]},
+            {"videos": ["clip.mp4"]},
+            {"images": {}, "videos": False},
+        ):
+            with self.subTest(media=media):
+                status, _, payload = harness.request(
+                    "POST", "/v1/systemone", body | media
+                )
+                self.assertEqual(status, 422, payload)
+                self.assertEqual(
+                    [error["loc"] for error in json.loads(payload)["detail"]],
+                    [["body", key] for key in media],
+                )
+        self.assertEqual(runtime.requests, [])
+        status, _, payload = harness.request(
+            "POST", "/v1/systemone", body | {"images": [], "videos": None}
+        )
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(len(runtime.requests), 1)
+
     def test_systemone_singleton_domains_need_no_native_request(self):
         runtime = FakeRuntime()
         harness = self.harness(runtime, tokenizer=CharTokenizer())

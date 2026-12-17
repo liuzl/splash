@@ -955,7 +955,10 @@ retains its MIT notice in `server/dialects/scoring.py`.
 
 `POST /v1/systemone` requires the served `model`, a string/object/array `state`,
 and a nonempty `questions` map, and takes `cache_salt` as the generation APIs
-do. Instructions may be omitted, null or structured;
+do. This endpoint scores text only. Top-level `images` and `videos` must be
+omitted, null or empty arrays. Other values return 422 before inference.
+Fields inside `state` are serialized as text, including any media references.
+Instructions may be omitted, null or structured;
 criteria descriptions may also be structured. Noul criteria may be omitted.
 Choice and score domains contain 1–255 entries. Singletons return their sole
 answer without inference. Other domains use deterministic, distinct single-token
