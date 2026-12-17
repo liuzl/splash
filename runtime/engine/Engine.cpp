@@ -983,10 +983,10 @@ bool Engine::keepsCheckpoint(const Request &active, Request::StateBoundary bound
          (boundary.tokens == promptReplayBoundary(active) || boundary.tokens == headBoundary(active));
 }
 
-uint32_t Engine::sharedPrefillBoundary(const Request &left,
-                                       const Request &right) {
-  // Requests of different cache salts share no block.
-  if (left.request.cacheSalt != right.request.cacheSalt)
+uint32_t Engine::sharedPrefillBoundary(const Request &left, const Request &right) {
+  // Scoring needs an unsplit prefix: restoration can change the final logits.
+  if (!left.request.scoreTokens.empty() || !right.request.scoreTokens.empty() ||
+      left.request.cacheSalt != right.request.cacheSalt)
     return 0;
   const auto a = std::span<const uint32_t>(left.exactTokens).first(left.promptTokens);
   const auto b = std::span<const uint32_t>(right.exactTokens).first(right.promptTokens);

@@ -29,11 +29,11 @@
 
 namespace splash::engine {
 
-// What a prompt's KV blocks are cached under beside its tokens: the images
-// its rows depend on and its request's cache salt (blockIdentity).
+// Images and salt key KV blocks. Score requests skip prefix restoration only.
 struct PromptIdentity final {
   std::span<const ImageSpan> images;
   CacheSalt salt;
+  bool reusePrefix = true;
 };
 
 struct CacheLookup final {
