@@ -505,6 +505,9 @@ std::vector<ops::AttentionBlocks> Qwen4ExpTarget::addPrefillQsa(PrefillStep &ste
                                       b.laneRows, step.layoutRows());
   }
   std::vector<ops::AttentionBlocks> blocks(step.sequences.size());
+  // Score prefill unions the whole tile's masks before softmax. One
+  // double-stride list occupies the same scratch as two half-tile lists.
+  const uint32_t stride = step.scoreCompat ? SPLASH_SPARSE_PARTS * h.listStride : h.listStride;
   std::vector<ops::BlockListRows> sparseRows;
   uint32_t lists = 0;
   for (size_t index = 0; index < step.sequences.size(); ++index) {
@@ -523,13 +526,14 @@ std::vector<ops::AttentionBlocks> Qwen4ExpTarget::addPrefillQsa(PrefillStep &ste
     if (!ops::BlockIndexer::sparse(rows.firstPosition, sequence.rows, topBlocks)) continue;
     ops::BlockIndexer::addSelect(step.graph, u16Rows(h.qsaQueries, sequence, queryWidth), h.qsaScores, h.scoreRows,
                                  rowsOf<uint32_t>(h.qsaMask, sequence.rowBegin, sequence.rows, h.maskWords), rows);
-    blocks[index] = {h.qsaLists, h.qsaListCounts, h.listStride, lists};
+    blocks[index] = {h.qsaLists, h.qsaListCounts, stride, lists};
     sparseRows.push_back({static_cast<uint32_t>(index), sequence.rows, rows.firstPosition, lists});
-    lists += step.attention->sequences()[index].lists();
+    const auto &planned = step.attention->sequences()[index];
+    lists += step.scoreCompat ? planned.tiles() : planned.lists();
   }
   if (!sparseRows.empty())
     ops::PagedAttention::addBlockLists(step.graph, h.qsaMask, h.maskWords, sparseRows, {b.laneRows, step.rows},
-                                       {h.qsaLists, h.qsaListCounts, h.listStride, 0});
+                                       {h.qsaLists, h.qsaListCounts, stride, 0}, step.scoreCompat);
   return blocks;
 }
 

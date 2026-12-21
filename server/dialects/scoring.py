@@ -36,6 +36,7 @@ import hashlib
 import itertools
 import json
 import math
+import os
 import string
 import weakref
 from array import array
@@ -51,7 +52,7 @@ from ..errors import (
     field_error,
     remaining_request_time,
 )
-from ..protocol import MAX_SCORE_TOKENS
+from ..protocol import MAX_SCORE_TOKENS, RequestFlag
 from ..tokenization import tokenizable, unquoted
 
 LETTERS = "ABCDEFGHIJKLMNOP"
@@ -571,8 +572,7 @@ def post_systemone(exchange, body, deadline):
         if job is None:
             answers[qid] = deterministic_answer(spec)
             continue
-        # One admitted job per HTTP request preserves the existing
-        # queue bound and lets later questions reuse the state prefix.
+        # Admit one question at a time. Scores never restore a shared prefix.
         exchange.submit(job)
         result = await_done(exchange, job)
         input_tokens += result.prompt_tokens
@@ -743,11 +743,8 @@ def prepare_systemone(app, body, *, deadline, disconnected):
             )
             checkpoint()
             total_tokens += len(tokens)
-            jobs.append(
-                (
-                    qid,
-                    spec,
-                    app.score_job(tokens, slot_ids, deadline, priority, cache_salt),
-                )
-            )
+            job = app.score_job(tokens, slot_ids, deadline, priority, cache_salt)
+            if os.environ.get("SPLASH_SYSTEMONE_COMPAT") == "1":
+                job.flags |= RequestFlag.SYSTEMONE_COMPAT
+            jobs.append((qid, spec, job))
     return jobs

@@ -1527,13 +1527,14 @@ struct Runtime::Impl {
                      uint32_t targetRows, MetalBuffer draftPositions,
                      uint32_t draftRows, MetalBuffer targetCos,
                      MetalBuffer targetSin, MetalBuffer draftCos,
-                     MetalBuffer draftSin) const {
+                     MetalBuffer draftSin, bool scoreCompat = false) const {
     // A target without RoPE builds no target tables, its draft's alone.
     const uint32_t rotatedRows = geometry.target.rotaryPairs ? targetRows : 0;
     if (!rotatedRows && !draftRows) return;
     ops::RoPE::addTables(
         graph, std::move(targetPositions), std::move(draftPositions),
-        prefillArena->get(PrefillTensor::TargetInverseFrequencies),
+        prefillArena->get(scoreCompat ? PrefillTensor::ScoreInverseFrequencies
+                                      : PrefillTensor::TargetInverseFrequencies),
         prefillArena->get(PrefillTensor::DraftInverseFrequencies),
         std::move(targetCos), std::move(targetSin), std::move(draftCos),
         std::move(draftSin),
@@ -2471,6 +2472,11 @@ struct Runtime::Impl {
                                                 SpilledKvReads &reads, QwenPrefillLayers layers) {
     const bool begins = !layers.first, ends = layers.end == geometry.target.layers;
     const std::vector<PrefillChunk> chunks = preparePrefill(items, entries);
+    const bool scoreCompat = std::ranges::any_of(entries, [](const Request *entry) {
+      return entry->flags & RequestSystemOneCompat;
+    });
+    if (scoreCompat && (entries.size() != 1 || entries.front()->scoreTokens.empty()))
+      throw std::logic_error("compatibility scoring needs an isolated prefill");
     const uint32_t lanes = static_cast<uint32_t>(items.size());
     // Each lane's parts, (chunk, sequence) in order.
     std::vector<std::vector<std::pair<uint32_t, uint32_t>>> parts(lanes);
@@ -2531,10 +2537,13 @@ struct Runtime::Impl {
       QwenTargetPrefillChunk &model = modelChunks.emplace_back();
       model.buffers = prefillBuffers(*prefillArena, c);
       model.rows = chunk.rows;
+      model.scoreCompat = scoreCompat;
+      if (scoreCompat)
+        model.buffers.ropeInverseFrequencies = prefillArena->get(PrefillTensor::ScoreInverseFrequencies);
       if (begins) {
         addRopeTables(graph, p(PrefillTensor::TargetPositions), chunk.rows, p(PrefillTensor::DraftPositions),
                       chunk.capturedRows, model.buffers.ropeCos, model.buffers.ropeSin,
-                      p(PrefillTensor::DraftRopeCos), p(PrefillTensor::DraftRopeSin));
+                      p(PrefillTensor::DraftRopeCos), p(PrefillTensor::DraftRopeSin), scoreCompat);
         targetModel->addEmbedding(graph, p(PrefillTensor::InputTokens), model.buffers.hidden[0], chunk.rows);
       }
       for (uint32_t s = 0; s < chunk.sequences.size(); ++s) {
@@ -4601,6 +4610,14 @@ std::shared_ptr<StateReservation> Runtime::reserveState(uint64_t requestId, uint
   if (!tokens || tokens % kv::kPageTokens)
     throw std::invalid_argument("a state boundary is page-aligned");
   return impl_->states.reserve(refusal);
+}
+
+bool Runtime::supportsSystemOneCompat() const noexcept {
+  const auto &target = impl_->geometry.target;
+  return target.hyperConnected() && target.indexerTopBlocks && target.attentionQueryHeads == 16 &&
+         target.kvLayout.kvHeads == 2 && target.kvLayout.headDimension == 256 &&
+         target.kvLayout.format == kv::Format::Nvfp4 && !target.ropeScaling.yarn() &&
+         impl_->operators.calibration().matmulLanes == ops::MatmulLanes::Pairs;
 }
 
 bool Runtime::capturesInDecode() const noexcept { return impl_->capturesInDecode(); }

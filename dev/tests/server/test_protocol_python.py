@@ -561,6 +561,16 @@ class ProtocolPythonTests(unittest.TestCase):
         )
         self.assertEqual(decode_client(wire), request)
 
+    def test_systemone_flag_is_score_only(self):
+        flag = p.RequestFlag.SYSTEMONE_COMPAT
+        request = replace(example_score_request(), flags=flag)
+        self.assertEqual(decode_client(p.serialize_message(request)), request)
+        self.assert_protocol_error(
+            p.FailureClass.REQUEST_ERROR,
+            p.IssueCode.INVALID_COUNT,
+            lambda: p.serialize_message(replace(example_request(), flags=flag)),
+        )
+
     def test_maximum_score_domain_roundtrips_without_truncation(self):
         request = replace(example_score_request(), score_tokens=tuple(range(255)))
         self.assertEqual(decode_client(p.serialize_message(request)), request)

@@ -101,41 +101,36 @@ Engine::Engine(EngineConfig config, Cache &cache, model::Model &model,
 Engine::~Engine() { config_.governor->ledger().removeSource(victims_); }
 
 void Engine::submit(EngineRequest value) {
-  const auto outOfVocabulary = [&](uint32_t token) {
-    return token >= config_.vocabularySize;
-  };
-  if (value.prompt.size() + value.maxNewTokens > config_.maxContext) {
+  const bool compat = (value.flags & RequestSystemOneCompat) != 0;
+  if (compat) {
+    if (value.scoreTokens.empty() || value.maxNewTokens)
+      throw std::invalid_argument("System One compatibility requires a score-only request");
+    // Reject at submission, before an admission exception could stop the engine.
+    if (!model_.supportsSystemOneCompat())
+      throw std::invalid_argument("System One compatibility requires Qwen4-35B NVFP4 on Apple9 without YaRN");
+    // Also isolate checkpoint writes. Score requests already skip prefix lookup.
+    value.cacheSalt.lo ^= 0x53595354454d4f4eULL;
+    value.cacheSalt.hi ^= 0x455f3138325f5631ULL;
+  }
+  const auto outOfVocabulary = [&](uint32_t token) { return token >= config_.vocabularySize; };
+  if (value.prompt.size() + value.maxNewTokens > config_.maxContext)
     throw std::invalid_argument("request exceeds the context window");
-  }
-  if (std::any_of(value.prompt.begin(), value.prompt.end(), outOfVocabulary)) {
+  if (std::ranges::any_of(value.prompt, outOfVocabulary))
     throw std::invalid_argument("prompt token is out of vocabulary");
-  }
-  if (std::any_of(value.scoreTokens.begin(), value.scoreTokens.end(),
-                  outOfVocabulary)) {
+  if (std::ranges::any_of(value.scoreTokens, outOfVocabulary))
     throw std::invalid_argument("score token is out of vocabulary");
-  }
-  if (value.thinkingBudget) {
-    if (const char *reason = value.thinkingBudget->unusable())
-      throw std::invalid_argument(reason);
-    if (std::any_of(value.thinkingBudget->end.begin(),
-                    value.thinkingBudget->end.end(), outOfVocabulary) ||
-        outOfVocabulary(value.thinkingBudget->alsoEnds) ||
-        std::any_of(value.thinkingBudget->start.begin(),
-                    value.thinkingBudget->start.end(), outOfVocabulary))
+  if (const auto &budget = value.thinkingBudget) {
+    if (const char *reason = budget->unusable()) throw std::invalid_argument(reason);
+    if (std::ranges::any_of(budget->end, outOfVocabulary) || outOfVocabulary(budget->alsoEnds) ||
+        std::ranges::any_of(budget->start, outOfVocabulary))
       throw std::invalid_argument("thinking token is out of vocabulary");
   }
-  if (!value.images.empty() && !config_.maxImagePatches) {
+  if (!value.images.empty() && !config_.maxImagePatches)
     throw std::invalid_argument("this model is serving without vision");
-  }
-  // The protocol bounds an image by the most patches the vision encoder
-  // takes; the server's pixel cap may allow fewer.
-  if (std::any_of(value.images.begin(), value.images.end(),
-                  [&](const ImageSpan &image) {
-                    return image.grid().patches() > config_.maxImagePatches;
-                  })) {
-    throw std::invalid_argument(
-        "image has more patches than the server's pixel cap allows");
-  }
+  // The server's pixel cap may be lower than the encoder's patch limit.
+  const auto tooLarge = [&](const ImageSpan &image) { return image.grid().patches() > config_.maxImagePatches; };
+  if (std::ranges::any_of(value.images, tooLarge))
+    throw std::invalid_argument("image has more patches than the server's pixel cap allows");
   const uint64_t id = value.id;
   // A request the protocol saw end may still be here, finalized, until the
   // next sweepTerminal; its id is free again.
@@ -153,7 +148,8 @@ void Engine::submit(EngineRequest value) {
   requestState.request = std::move(value);
   Request &stored =
       requests_.emplace(id, std::move(requestState)).first->second;
-  scheduler_.submit({.id = id, .priority = stored.request.priority, .prefillTokens = stored.promptTokens});
+  scheduler_.submit({.id = id, .priority = stored.request.priority, .prefillTokens = stored.promptTokens,
+                     .soloPrefill = compat});
   ++counters_.submitted;
   // Only an in-process caller can submit a request carrying pixels.
   if (stored.request.imagePixels.capacity())

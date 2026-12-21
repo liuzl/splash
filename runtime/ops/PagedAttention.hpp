@@ -131,6 +131,7 @@ struct AttentionVariant final {
   // full history); caps a sparse decode tile's split grid to the splits its
   // selected list can use instead of full committed history.
   uint32_t selectedBlocks = 0;
+  bool scoreCompat = false;
   bool operator==(const AttentionVariant &) const = default;
 };
 
@@ -335,6 +336,7 @@ private:
   std::string reducePipeline_;
   uint32_t passPages_ = 0;
   bool lastRows_ = false;
+  uint32_t sparseParts_ = SPLASH_SPARSE_PARTS;
 };
 
 // A sequence whose rows' block masks become block lists
@@ -472,7 +474,7 @@ public:
   // blocks.stride entries, which the masks' rows must keep to.
   static void addBlockLists(metal::CommandGraph &graph, const metal::MetalBuffer &mask, uint32_t maskWords,
                             std::span<const BlockListRows> sequences, const AttentionRows &rows,
-                            const AttentionBlocks &blocks);
+                            const AttentionBlocks &blocks, bool scoreCompat = false);
   // Stages one layer's history for a prefill that reads it apart from the
   // pool (SplashKvStageParams, kernels/shared/kv_stage.metal): copies the K/V
   // of pages [firstPage, firstPage + pages) of poolTable, in the pool's layer

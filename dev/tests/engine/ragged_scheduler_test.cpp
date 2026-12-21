@@ -633,6 +633,20 @@ void testPriorityPrecedesWorkKindAlternation() {
           "work-kind alternation overrode request priority");
 }
 
+void testSoloScorePrefill() {
+  for (uint32_t mask = 0; mask < 4; ++mask) {
+    DenseSim sim;
+    for (uint32_t lane = 0; lane < 2; ++lane) {
+      RequestSpec spec = request(lane + 1, 166);
+      spec.soloPrefill = mask & (1U << lane);
+      sim.scheduler.submit(spec);
+      sim.scheduler.resourcesReady(spec.id, 0);
+    }
+    const BatchPlan plan = sim.plan();
+    require(plan.width() == (mask ? 1U : 2U), "score isolation changed the wrong prefill batch");
+  }
+}
+
 void testPrefillCommandContainsOnePriorityTier() {
   DenseSim sim;
   sim.lane(1, 0, 100, RequestPriority::Foreground);
@@ -3292,6 +3306,7 @@ constexpr test::TestCase kTests[] = {
     {"testAUnitsWaitEndsWithItsReason", testAUnitsWaitEndsWithItsReason},
     {"testAUnitsWaitLastsOneUnitsTime", testAUnitsWaitLastsOneUnitsTime},
     {"testPriorityPrecedesWorkKindAlternation", testPriorityPrecedesWorkKindAlternation},
+    {"testSoloScorePrefill", testSoloScorePrefill},
     {"testPrefillCommandContainsOnePriorityTier", testPrefillCommandContainsOnePriorityTier},
     {"testHighestRunnablePriority", testHighestRunnablePriority},
     {"testResourceSuspensionReplaysFromCache", testResourceSuspensionReplaysFromCache},

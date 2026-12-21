@@ -321,6 +321,25 @@ void checkChunkPlan(uint32_t queryHeads, kv::Layout layout) {
           "an Apple9 chunk attends in parts");
 }
 
+void checkScorePlan(kv::Layout layout) {
+  for (uint32_t rows : {1U, 4U, 8U, 9U, 166U, 2048U}) {
+    const auto seq = sequenceOf(4096, rows);
+    const auto ordinary = planOf(seq, 16, layout, kBf16, ops::kApple9Attention);
+    const auto score = ops::PagedAttention::plan(
+        std::span(&seq, 1), 16, layout, ops::kApple9Attention, kBf16,
+        ops::PagedAttention::workspace(ops::kAttentionSequenceSplits, 16, layout),
+        ops::StepKind::Prefill, {.selectedBlocks = 512, .scoreCompat = true});
+    require(score.splitPipeline() == ordinary.splitPipeline() + "_score16" &&
+                score.splitPipeline(true) == ordinary.splitPipeline(true) + "_score16" &&
+                score.reducePipeline() == ordinary.reducePipeline() + "_score16",
+            "System One selected the wrong attention pipeline");
+    const auto &dispatch = score.dispatches().front();
+    require(score.splitGroups(dispatch).x == layout.kvHeads * dispatch.splits &&
+                ordinary.splitGroups(dispatch).x == SPLASH_SPARSE_PARTS * layout.kvHeads * dispatch.splits,
+            "only System One may share one block list across the full tile");
+  }
+}
+
 // Each sequence's history splits follow its rows and the pages its tiles
 // read of its history alone (test::attentionSplits): a sequence of one tile,
 // a decode lane's, one split per 16 pages its rows see between 32 and 128; a
@@ -3592,6 +3611,7 @@ int main(int argc, char **argv) {
     for (const Geometry geometry : kGeometries)
       for (const kv::Format format : test::familyKvFormats(geometry)) {
         const kv::Layout layout = geometry.layout(format);
+        if (format == kv::Format::Nvfp4) checkScorePlan(layout);
         checkSplitRule(geometry.queryHeads, layout);
         checkChunkPlan(geometry.queryHeads, layout);
         checkGrouping(geometry.queryHeads, layout);

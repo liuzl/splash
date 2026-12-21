@@ -404,6 +404,7 @@ struct QwenTargetPrefillChunk final {
   std::span<const QwenTargetPrefillSequence> sequences;
   uint32_t rows = 0;
   const QwenTargetDecodeBuffers *decode = nullptr;
+  bool scoreCompat = false;
 };
 
 // The layers [first, end) of a prefill command one of its passes runs
@@ -681,6 +682,7 @@ protected:
     uint32_t rows;
     std::span<const SplashKvLayer> kvLayers;
     SpilledKvReads &spilled;
+    bool scoreCompat = false;
     // Each sequence's chunk, in sequence order, and a lane table of their
     // page tables for each page of a block, as the attention layers take
     // them: a layer reads the table of the page that holds it
@@ -909,6 +911,7 @@ protected:
   // The plans of a step's projections: a decode step's or a prompt chunk's
   // (ops::StepKind).
   [[nodiscard]] const ops::Linear &linear(const PrefillStep &step) const noexcept {
+    if (step.scoreCompat) return scoreLinear_;
     return step.decode ? operators_.decodeLinear() : operators_.linear();
   }
   // Copies `rows` rows of a layer's output rows, from row `sourceRow` of
@@ -960,6 +963,7 @@ protected:
   QwenTargetGeometry geometry_;
   metal::MetalBackend &backend_;
   const ops::ExecutionPlans &operators_;
+  const ops::Linear scoreLinear_ = operators_.linear().scorePrefill();
   std::shared_ptr<const SteeringBank> steeringBank_;
 
 private:

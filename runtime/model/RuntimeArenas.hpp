@@ -510,6 +510,7 @@ enum class PrefillTensor : uint32_t {
   TargetPositions,
   DraftPositions,
   TargetInverseFrequencies,
+  ScoreInverseFrequencies,
   DraftInverseFrequencies,
   ContextProjected,
   ContextHidden,
@@ -641,6 +642,14 @@ public:
     if (geometry.target.rotaryPairs)
       rotaryInverseFrequencies(geometry.target.rotaryTheta, geometry.target.rotaryPairs,
                                geometry.target.ropeScaling, {target, geometry.target.rotaryPairs});
+    // The 1.8.2 score path rounded pow in fp32. Never overwrite the
+    // reference frequencies used for generation or for the draft.
+    if (geometry.target.hyperConnected() && geometry.target.rotaryPairs) {
+      auto *score = static_cast<float *>(get(PrefillTensor::ScoreInverseFrequencies).contents());
+      if (!score) throw std::logic_error("score RoPE frequencies are not CPU-visible");
+      for (uint32_t i = 0; i < geometry.target.rotaryPairs; ++i)
+        score[i] = std::pow(geometry.target.rotaryTheta, -static_cast<float>(i) / geometry.target.rotaryPairs);
+    }
     rotaryInverseFrequencies(geometry.draft.rotaryTheta, geometry.draftRotaryPairs(), {},
                              {draft, geometry.draftRotaryPairs()});
     // Split projections return their counters to zero; they start there.

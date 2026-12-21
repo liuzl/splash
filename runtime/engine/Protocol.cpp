@@ -328,24 +328,17 @@ std::optional<ProtocolIssue> validateRequest(const RequestFrame &request,
     return invalid(IssueCode::InvalidEnumValue,
                    "constraint mode is not defined by native protocol");
   }
-  if (request.flags & ~(kRequestFlagBits | kReturnProgressFlag | kSpanFramesFlag)) {
-    return invalid(IssueCode::InvalidEnumValue,
-                   "request flags are not defined by native protocol");
-  }
-  if (!request.absoluteDeadlineUnixMicros || !request.remainingDeadlineMicros) {
-    return invalid(IssueCode::InvalidDeadline,
-                   "absolute and remaining deadlines must be non-zero");
-  }
+  if (request.flags & ~(kRequestFlagBits | kReturnProgressFlag | kSpanFramesFlag))
+    return invalid(IssueCode::InvalidEnumValue, "request flags are not defined by native protocol");
+  if (!request.absoluteDeadlineUnixMicros || !request.remainingDeadlineMicros)
+    return invalid(IssueCode::InvalidDeadline, "absolute and remaining deadlines must be non-zero");
   const bool scoring = !request.scoreTokens.empty();
-  if (!std::isfinite(request.steeringProjScale) ||
-      !std::isfinite(request.steeringAddScale)) {
-    return invalid(IssueCode::InvalidSampling,
-                   "steering scales must be finite");
-  }
-  if (request.steeringVectorName.size() > 256) {
-    return invalid(IssueCode::LimitExceeded,
-                   "steering vector name exceeds its limit");
-  }
+  if ((request.flags & RequestSystemOneCompat) && !scoring)
+    return invalid(IssueCode::InvalidCount, "System One compatibility requires scores");
+  if (!std::isfinite(request.steeringProjScale) || !std::isfinite(request.steeringAddScale))
+    return invalid(IssueCode::InvalidSampling, "steering scales must be finite");
+  if (request.steeringVectorName.size() > 256)
+    return invalid(IssueCode::LimitExceeded, "steering vector name exceeds its limit");
   if (scoring) {
     if (request.logicalMaxOutputTokens != 0) {
       return invalid(IssueCode::InvalidCount,

@@ -498,6 +498,31 @@ class JudgmentTests(HarnessTestCase):
         self.assertTrue(blocked.ended.is_set())
         self.assertEqual(runtime.cancel_count, 1)
 
+    def test_compat_only_marks_systemone(self):
+        from server.protocol import RequestFlag
+
+        runtime = FakeRuntime(*(Plan(logits=(1.0, 0.0)) for _ in range(3)))
+        harness = self.harness(runtime, tokenizer=CharTokenizer(), max_context=8192)
+        body = {
+            "model": "test-model",
+            "state": "Some evidence",
+            "questions": {"first": {"type": "noul", "criteria": {}}},
+        }
+        with mock.patch.dict("os.environ", SPLASH_SYSTEMONE_COMPAT="1"):
+            self.assertEqual(harness.request("POST", "/v1/systemone", body)[0], 200)
+            self.assertEqual(
+                harness.request("POST", "/v1/judgments", judgment_body())[0], 200
+            )
+        with mock.patch.dict("os.environ", SPLASH_SYSTEMONE_COMPAT="0"):
+            self.assertEqual(harness.request("POST", "/v1/systemone", body)[0], 200)
+        self.assertEqual(
+            [
+                bool(r.frame.flags & RequestFlag.SYSTEMONE_COMPAT)
+                for r in runtime.requests
+            ],
+            [True, False, False],
+        )
+
     def test_systemone_sends_the_cache_salt(self):
         runtime = FakeRuntime(Plan(logits=(1.0, 0.0)), Plan(logits=(1.0, 0.0)))
         harness = self.harness(runtime, tokenizer=CharTokenizer(), max_context=8192)

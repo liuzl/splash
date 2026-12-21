@@ -79,10 +79,12 @@ enum RequestFlag : uint32_t {
   // RequestThinkingReturns and whose start holds 2 tokens or more can carry
   // it.
   RequestThinkingHeader = 1U << 4,
+  RequestSystemOneCompat = 1U << 7,
 };
 
 inline constexpr uint32_t kRequestFlagBits =
-    RequestIgnoreEndOfSequence | RequestStrictThinking | RequestThinkingReturns | RequestThinkingHeader;
+    RequestIgnoreEndOfSequence | RequestStrictThinking | RequestThinkingReturns | RequestThinkingHeader |
+    RequestSystemOneCompat;
 
 // A request's token selection, its fields in the native request frame's
 // order. The defaults are greedy selection with nothing changing the logits.
@@ -1087,6 +1089,7 @@ struct WarmupStepResult final {
 class Model : public PrefillWorkSource {
 public:
   virtual ~Model() = default;
+  [[nodiscard]] virtual bool supportsSystemOneCompat() const noexcept { return false; }
   virtual void checkHealth() {}
   [[nodiscard]] virtual StateAdmission begin(const ModelRequest &request) = 0;
   // Safe-point preemption returns the request's state buffers, retaining

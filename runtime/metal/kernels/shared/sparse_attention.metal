@@ -23,30 +23,30 @@ inline uint splash_history_word_bits(uint blocks, uint w) {
   return remaining >= 32 ? ~0u : (1u << remaining) - 1u;
 }
 
-kernel void attention_block_lists(device const uint *mask [[buffer(0)]],
-                                  device uint *lists [[buffer(1)]],
-                                  device uint *counts [[buffer(2)]],
-                                  device const SplashLaneRows *layout [[buffer(3)]],
-                                  constant SplashAttentionBlockListParams &p [[buffer(4)]],
-                                  uint2 group [[threadgroup_position_in_grid]],
-                                  uint tid [[thread_index_in_threadgroup]],
-                                  uint lane [[thread_index_in_simdgroup]],
-                                  uint sg [[simdgroup_index_in_threadgroup]]) {
-  threadgroup uint simd_counts[kBlockListThreads / 32];
+template <uint Rows>
+inline void build_block_lists(device const uint *mask,
+                                  device uint *lists,
+                                  device uint *counts,
+                                  device const SplashLaneRows *layout,
+                                  constant SplashAttentionBlockListParams &p,
+                                  uint2 group,
+                                  uint tid,
+                                  uint lane,
+                                  uint sg, threadgroup uint *simd_counts) {
   if (group.y >= min(p.sequences, uint(SPLASH_MAXIMUM_BATCH_WIDTH)))
     return;
   const SplashAttentionBlockListSequence s = p.sequence[group.y];
   const SplashLaneRows entry = layout[s.sequence];
   const uint sequence_rows =
       entry.rows <= s.row_bound && ulong(entry.first) + entry.rows <= p.rows ? entry.rows : 0;
-  constexpr uint Rows = SPLASH_ATTENTION_LIST_ROWS;
+  constexpr uint Parts = SPLASH_ATTENTION_TILE_ROWS / Rows;
   const uint index = group.x, first_row = index * Rows;
   if (first_row >= sequence_rows) {
     // A list of its bound's tiles past its rows (a decode lane of fewer rows
     // than the step's lane cap, or the last tile's part past its bound) is
     // empty, which the spilled K/V's resolve reads with the others
     // (model::KvBlockCache::addResolve).
-    if (tid == 0 && index / SPLASH_SPARSE_PARTS * SPLASH_ATTENTION_TILE_ROWS < s.row_bound)
+    if (tid == 0 && index / Parts * SPLASH_ATTENTION_TILE_ROWS < s.row_bound)
       counts[s.list + index] = 0;
     return;
   }
@@ -99,6 +99,32 @@ kernel void attention_block_lists(device const uint *mask [[buffer(0)]],
     counts[s.list + index] = min(before, p.stride);
 }
 
+kernel void attention_block_lists(device const uint *mask [[buffer(0)]],
+                                  device uint *lists [[buffer(1)]],
+                                  device uint *counts [[buffer(2)]],
+                                  device const SplashLaneRows *layout [[buffer(3)]],
+                                  constant SplashAttentionBlockListParams &p [[buffer(4)]],
+                                  uint2 group [[threadgroup_position_in_grid]],
+                                  uint tid [[thread_index_in_threadgroup]],
+                                  uint lane [[thread_index_in_simdgroup]],
+                                  uint sg [[simdgroup_index_in_threadgroup]]) {
+  threadgroup uint simd_counts[kBlockListThreads / 32];
+  build_block_lists<SPLASH_ATTENTION_LIST_ROWS>(mask, lists, counts, layout, p, group, tid, lane, sg, simd_counts);
+}
+
+kernel void attention_block_lists_score16(device const uint *mask [[buffer(0)]],
+                                  device uint *lists [[buffer(1)]],
+                                  device uint *counts [[buffer(2)]],
+                                  device const SplashLaneRows *layout [[buffer(3)]],
+                                  constant SplashAttentionBlockListParams &p [[buffer(4)]],
+                                  uint2 group [[threadgroup_position_in_grid]],
+                                  uint tid [[thread_index_in_threadgroup]],
+                                  uint lane [[thread_index_in_simdgroup]],
+                                  uint sg [[simdgroup_index_in_threadgroup]]) {
+  threadgroup uint simd_counts[kBlockListThreads / 32];
+  build_block_lists<SPLASH_ATTENTION_TILE_ROWS>(mask, lists, counts, layout, p, group, tid, lane, sg, simd_counts);
+}
+
 // A part's list, null without a stride, the locations of its entries where
 // the split binds them (an array of the lists' shape: a list's locations sit
 // where the list does), and its entries' count.
@@ -132,9 +158,9 @@ inline SplashSparseList splash_sparse_list(device const uint *lists, device cons
 // at the tree rows' places), and reaches the command's page tables after its
 // parameters; the reduce binds the layout after its output.
 #define SPARSE_SPLIT_BODY(Heads, Group, HeadDim, CacheElement, Located,        \
-                          Locations, LocationPages)                            \
-    constexpr uint Parts = SPLASH_SPARSE_PARTS;                                \
-    constexpr uint Rows = SPLASH_ATTENTION_LIST_ROWS;                          \
+                          Locations, LocationPages, Score16)                            \
+    constexpr uint Parts = Score16 ? 1 : SPLASH_SPARSE_PARTS;                                \
+    constexpr uint Rows = SPLASH_ATTENTION_TILE_ROWS / Parts;                          \
     threadgroup SplashSparseScratch<CacheElement, Group, Rows, HeadDim>        \
         scratch;                                                               \
     const uint s = splash_attention_sequence_of_tile(params, group.y);         \
@@ -155,7 +181,7 @@ inline SplashSparseList splash_sparse_list(device const uint *lists, device cons
         sequence.block_list + tile_index * Parts + first_row / Rows,           \
         first_position, part_rows, Locations);                                 \
     splash_sparse_attention_tile<Heads, Group, Rows, HeadDim, CacheElement,    \
-                                 Located>(                                     \
+                                 Located, Score16>(                                     \
         queries + tile.offset + ulong(first_row) * Group * HeadDim,            \
         splash_attention_page_table(page_tables, params, s),                   \
         params.kv, kv_head, first_position, first_row, part_rows,              \
@@ -169,7 +195,7 @@ inline SplashSparseList splash_sparse_list(device const uint *lists, device cons
             : nullptr,                                                         \
         thread_index);
 
-#define SPARSE_SPLIT(Name, Heads, Group, HeadDim, CacheElement)                \
+#define SPARSE_SPLIT(Name, Heads, Group, HeadDim, CacheElement, Score16)                \
   kernel void Name(                                                            \
       device bfloat *queries [[buffer(0)]],                                    \
       device float *partials [[buffer(1)]],                                    \
@@ -184,12 +210,12 @@ inline SplashSparseList splash_sparse_list(device const uint *lists, device cons
       uint3 group [[threadgroup_position_in_grid]],                            \
       uint thread_index [[thread_index_in_threadgroup]]) {                     \
     SPARSE_SPLIT_BODY(Heads, Group, HeadDim, CacheElement, false,              \
-                      nullptr, nullptr)                                        \
+                      nullptr, nullptr, Score16)                                        \
   }
 
 // The located split binds the lists' locations and their pages after the
 // row masks.
-#define SPARSE_LOCATED_SPLIT(Name, Heads, Group, HeadDim, CacheElement)        \
+#define SPARSE_LOCATED_SPLIT(Name, Heads, Group, HeadDim, CacheElement, Score16)        \
   kernel void Name(                                                            \
       device bfloat *queries [[buffer(0)]],                                    \
       device float *partials [[buffer(1)]],                                    \
@@ -206,12 +232,12 @@ inline SplashSparseList splash_sparse_list(device const uint *lists, device cons
       uint3 group [[threadgroup_position_in_grid]],                            \
       uint thread_index [[thread_index_in_threadgroup]]) {                     \
     SPARSE_SPLIT_BODY(Heads, Group, HeadDim, CacheElement, true,               \
-                      locations, location_pages)                               \
+                      locations, location_pages, Score16)                               \
   }
 // Each geometry's split, and its split that reads located blocks.
 #define SPARSE_SPLITS(Format, Suffix, Heads, Group, HeadDim, CacheElement)                            \
-  SPARSE_SPLIT(attention_##Format##_sparse##Suffix, Heads, Group, HeadDim, CacheElement)               \
-  SPARSE_LOCATED_SPLIT(attention_##Format##_sparse_located##Suffix, Heads, Group, HeadDim, CacheElement)
+  SPARSE_SPLIT(attention_##Format##_sparse##Suffix, Heads, Group, HeadDim, CacheElement, false)        \
+  SPARSE_LOCATED_SPLIT(attention_##Format##_sparse_located##Suffix, Heads, Group, HeadDim, CacheElement, false)
 SPARSE_SPLITS(q8, _kv2_g12_vt, 2, 12, 256, int8_t)
 SPARSE_SPLITS(bf16, _kv2_g12_vt, 2, 12, 256, bfloat)
 // Qwen4-35B-A3B's group of eight over the same two KV heads (_kv2_g8_vt).
@@ -220,6 +246,8 @@ SPARSE_SPLITS(bf16, _kv2_g8_vt, 2, 8, 256, bfloat)
 // NVFP4, the KV format Qwen4-35B-A3B was trained with (kv_nvfp4.h), its
 // alone.
 SPARSE_SPLITS(nvfp4, _kv2_g8_vt, 2, 8, 256, SplashKvNvfp4)
+SPARSE_SPLIT(attention_nvfp4_sparse_kv2_g8_vt_score16, 2, 8, 256, SplashKvNvfp4, true)
+SPARSE_LOCATED_SPLIT(attention_nvfp4_sparse_located_kv2_g8_vt_score16, 2, 8, 256, SplashKvNvfp4, true)
 #undef SPARSE_SPLITS
 #undef SPARSE_LOCATED_SPLIT
 #undef SPARSE_SPLIT
@@ -232,7 +260,7 @@ SPARSE_SPLITS(nvfp4, _kv2_g8_vt, 2, 8, 256, SplashKvNvfp4)
 // out-projection's input rows, its table and the table's sums (other buffers
 // of the dispatch without a table), the command's layout, the lists' counts,
 // then the parameters.
-#define SPARSE_REDUCE_KERNEL(Name, Heads, Group, HeadDim, Table)                 \
+#define SPARSE_REDUCE_KERNEL(Name, Heads, Group, HeadDim, Table, Parts)                 \
   kernel void Name(                                                            \
       device const float *partials [[buffer(0)]],                              \
       device const float *statistics [[buffer(1)]],                            \
@@ -258,13 +286,13 @@ SPARSE_SPLITS(nvfp4, _kv2_g8_vt, 2, 8, 256, SplashKvNvfp4)
     if (!tile.active || fused_row >= Rows * Group || thread_index >= HeadDim)  \
       return;                                                                  \
     const uint part = min(fused_row / Group, tile.active_rows - 1) /           \
-                      SPLASH_ATTENTION_LIST_ROWS;                              \
-    const uint part_row = part * SPLASH_ATTENTION_LIST_ROWS;                   \
+                      (Rows / Parts);                              \
+    const uint part_row = part * (Rows / Parts);                   \
     const uint count = splash_sparse_list_count(                               \
         counts, sequence.block_stride,                                         \
-        sequence.block_list + tile_index * SPLASH_SPARSE_PARTS + part,         \
+        sequence.block_list + tile_index * Parts + part,         \
         tile.first_position + part_row,                                        \
-        min(SPLASH_ATTENTION_LIST_ROWS, tile.active_rows - part_row));         \
+        min((Rows / Parts), tile.active_rows - part_row));         \
     const bfloat value = splash_attention_combine_splits<Group, Rows, HeadDim>( \
         partials, statistics, tile.active_rows,                                \
         splash_sparse_written_splits(count, tile.splits), tile.first_slot,     \
@@ -278,9 +306,11 @@ SPARSE_SPLITS(nvfp4, _kv2_g8_vt, 2, 8, 256, SplashKvNvfp4)
         pairs);                                                                \
   }
 #define SPARSE_REDUCE(Name, Heads, Group, HeadDim)                             \
-  SPARSE_REDUCE_KERNEL(Name, Heads, Group, HeadDim, false)                     \
-  SPARSE_REDUCE_KERNEL(Name##_table16, Heads, Group, HeadDim, true)
+  SPARSE_REDUCE_KERNEL(Name, Heads, Group, HeadDim, false, SPLASH_SPARSE_PARTS)                     \
+  SPARSE_REDUCE_KERNEL(Name##_table16, Heads, Group, HeadDim, true, SPLASH_SPARSE_PARTS)
 SPARSE_REDUCE(attention_sparse_reduce_kv2_g12_vt, 2, 12, 256)
 SPARSE_REDUCE(attention_sparse_reduce_kv2_g8_vt, 2, 8, 256)
+SPARSE_REDUCE_KERNEL(attention_sparse_reduce_kv2_g8_vt_score16, 2, 8, 256, false, 1)
+SPARSE_REDUCE_KERNEL(attention_sparse_reduce_kv2_g8_vt_score16_table16, 2, 8, 256, true, 1)
 #undef SPARSE_REDUCE
 #undef SPARSE_REDUCE_KERNEL

@@ -331,7 +331,7 @@ metal::DispatchSize AttentionPlan::chunkReduceGroups(const Sequence &sequence) c
 // 25% on a 10-core M4.
 metal::DispatchSize AttentionPlan::splitGroups(const Dispatch &dispatch) const noexcept {
   if (chunk) return {uint64_t{layout.kvHeads} * chunkPlaces(dispatch).places, 1, 1};
-  if (sparse) return {uint64_t{layout.kvHeads} * SPLASH_SPARSE_PARTS * dispatch.splits, dispatch.tiles, 1};
+  if (sparse) return {uint64_t{layout.kvHeads} * sparseParts_ * dispatch.splits, dispatch.tiles, 1};
   return {layout.kvHeads, uint64_t{dispatch.slots} * denseTileParts(queryHeads, layout), 1};
 }
 
@@ -456,8 +456,17 @@ AttentionPlan PagedAttention::plan(std::span<const kv::ChunkedPrefillParams> seq
                                    suffix);
   if (sparse)
     plan.locatedSplitPipeline_ = kernelName(kernelFormat(layout) + "_sparse_located", kernel.suffix);
+  if (variant.scoreCompat) {
+    if (!sparse || inParts || step != StepKind::Prefill || layout.format != kv::Format::Nvfp4 ||
+        queryHeads != 16 || layout.kvHeads != 2 || layout.headDimension != 256)
+      throw std::invalid_argument("unsupported System One attention plan");
+    plan.sparseParts_ = 1;
+    plan.splitPipeline_ += "_score16";
+    plan.locatedSplitPipeline_ += "_score16";
+  }
   plan.reducePipeline_ = kernelName(std::string(sparse ? "sparse_" : "") + (inParts ? "chunk_reduce" : "reduce"),
                                     suffix + (kernel.sinks ? "_sinks" : ""));
+  if (variant.scoreCompat) plan.reducePipeline_ += "_score16";
   if (step == StepKind::Decode && decodeStepSplits(plan.sequenceCount_, layout.reads)) {
     const DecodeTileCosts &tile = calibration.denseDecodeTile;
     if (!calibration.cores || !tile.residentPerFourCores)
@@ -626,7 +635,7 @@ PreparedInput PagedAttention::addAttention(metal::CommandGraph &graph, const Att
   for (size_t s = 0; s < sequences.size(); ++s) {
     if (sequences[s].chunk_tokens != planned[s].rows || sequences[s].committed_tokens != planned[s].historyTokens)
       throw std::invalid_argument("attention sequences do not match the plan");
-    requireBlocks(histories[s].blocks, plan.sparse, kv::attentionLists(planned[s].rows));
+    requireBlocks(histories[s].blocks, plan.sparse, uint64_t{kv::attentionTiles(planned[s].rows)} * plan.sparseParts_);
     // A tree's rows are a block's from its anchor, a bit of a row's
     // ancestors each, and through lists their row masks too.
     if (rows.tree && (plan.chunk || planned[s].firstTile || planned[s].rows > 32))
@@ -718,7 +727,7 @@ PreparedInput PagedAttention::addAttention(metal::CommandGraph &graph, const Att
       entry.split_count = sequence.splits;
       entry.first_slot = slot;
       entry.block_stride = history.blocks.stride;
-      entry.block_list = history.blocks.stride ? history.blocks.list + sequence.firstTile * SPLASH_SPARSE_PARTS : 0;
+      entry.block_list = history.blocks.stride ? history.blocks.list + sequence.firstTile * plan.sparseParts_ : 0;
       const uint32_t tiles = kv::attentionTiles(sequence.rows) - sequence.firstTile;
       placeTiles(params, d, tile, tiles);
       tile += tiles;
@@ -856,7 +865,7 @@ PreparedInput PagedAttention::addAttention(metal::CommandGraph &graph, const Att
 
 void PagedAttention::addBlockLists(metal::CommandGraph &graph, const metal::MetalBuffer &mask, uint32_t maskWords,
                                    std::span<const BlockListRows> sequences, const AttentionRows &rows,
-                                   const AttentionBlocks &blocks) {
+                                   const AttentionBlocks &blocks, bool scoreCompat) {
   // The sparse kernels read a list's rows as an attention tile's part's, each
   // a bit of an entry.
   static_assert(kv::kAttentionListRows <= SPLASH_ATTENTION_BLOCK_ROW_BITS, "a block list entry holds a bit per row");
@@ -876,7 +885,7 @@ void PagedAttention::addBlockLists(metal::CommandGraph &graph, const metal::Meta
         SPLASH_ATTENTION_BLOCK_TOKENS;
     if (uint64_t{maskWords} * 32 < historyBlocks)
       throw std::invalid_argument("attention block masks narrower than their rows' history");
-    const uint32_t sequenceLists = kv::attentionLists(sequence.rows);
+    const uint32_t sequenceLists = scoreCompat ? kv::attentionTiles(sequence.rows) : kv::attentionLists(sequence.rows);
     lists = std::max(lists, uint64_t{blocks.list} + sequence.list + sequenceLists);
     widest = std::max(widest, sequenceLists);
     entries = std::max(entries, sequence.sequence + 1);
@@ -887,7 +896,8 @@ void PagedAttention::addBlockLists(metal::CommandGraph &graph, const metal::Meta
   requireBytes(mask, uint64_t{rows.rows} * maskWords * sizeof(uint32_t), "attention block mask");
   requireBytes(blocks.lists, lists * blocks.stride * sizeof(uint32_t), "attention block lists");
   requireBytes(blocks.counts, lists * sizeof(uint32_t), "attention block list counts");
-  graph.add("attention_block_lists", {mask, blocks.lists, blocks.counts, rows.layout}, params,
+  graph.add(scoreCompat ? "attention_block_lists_score16" : "attention_block_lists",
+            {mask, blocks.lists, blocks.counts, rows.layout}, params,
             {widest, sequences.size(), 1}, {SPLASH_ATTENTION_BLOCK_LIST_THREADS, 1, 1});
 }
 

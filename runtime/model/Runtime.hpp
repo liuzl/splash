@@ -16,6 +16,7 @@ class Runtime final : public RuntimeModel {
 public:
   explicit Runtime(RuntimeContext context);
   ~Runtime() override;
+  [[nodiscard]] bool supportsSystemOneCompat() const noexcept override;
   void checkHealth() override;
   [[nodiscard]] std::optional<uint32_t> statesToActivate() const noexcept override;
   [[nodiscard]] uint64_t idleBufferBytes(uint32_t evictedStates, bool afterStart,

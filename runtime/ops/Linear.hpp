@@ -560,6 +560,11 @@ public:
   explicit Linear(const DeviceCapabilities &device, Int8Activations int8Activations, StepKind step,
                   std::shared_ptr<Int8PathsTaken> taken = {}) noexcept;
   [[nodiscard]] const KernelCalibration &calibration() const noexcept { return calibration_; }
+  [[nodiscard]] Linear scorePrefill() const {
+    Linear score = *this;
+    score.calibration_.projection.prefillDecodeTileRows = kMaximumStagedRows;
+    return score;
+  }
   [[nodiscard]] Int8Activations int8Activations() const noexcept { return int8Activations_; }
 
   [[nodiscard]] LinearPlan plan(LinearWorkload workload) const;

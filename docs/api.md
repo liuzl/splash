@@ -1142,6 +1142,20 @@ more on repeated inputs. The cache salt still partitions KV blocks, and
 generation requests retain normal prefix reuse. Independent HTTP requests
 share the scheduler. Disconnects and timeouts cancel the current question.
 
+For Qwen4-35B-A3B with NVFP4 KV on Apple9 without YaRN, setting
+`SPLASH_SYSTEMONE_COMPAT=1` in the server environment opts only
+`/v1/systemone` into the 1.8.2 scoring path. Use matching frontend and native
+builds. Unset the variable and restart to restore default behavior. The
+native engine rejects this mode on unsupported configurations. There is no
+client-side switch.
+
+Each compatibility question prefills alone in a separate cache namespace.
+It uses the previous target RoPE rounding, 128-row projection boundary,
+sequential GDN scan and 16-token sparse attention steps over shared eight-row
+block lists. This may increase latency under load. Generation and
+`/v1/judgments` retain their usual execution plans. Recheck application
+decisions on representative prompts before enabling the mode.
+
 Preparation renders each prompt once, then enforces the context limit and the
 batch token budget before the per-slot boundary checks. A label can change only
 the tokens after the prompt's last message boundary (`<|im_end|>`, Flint's

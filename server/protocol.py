@@ -252,6 +252,8 @@ class RequestFlag(IntFlag):
     # request that carries THINKING_RETURNS and whose start holds 2 tokens or
     # more can carry it.
     THINKING_HEADER = 1 << 4
+    # Internal, score-only. Bit 5 is reserved for span frame counts.
+    SYSTEMONE_COMPAT = 1 << 7
 
 
 # A request with any other bit set is a request error.
@@ -261,6 +263,7 @@ _REQUEST_FLAG_BITS = int(
     | RequestFlag.STRICT_THINKING
     | RequestFlag.THINKING_RETURNS
     | RequestFlag.THINKING_HEADER
+    | RequestFlag.SYSTEMONE_COMPAT
 )
 # The flag the request frame sets itself when one of its image spans holds
 # more than one frame: the frame then ends with each span's frame count
@@ -1002,6 +1005,12 @@ def _validated_request(
         if type(prompt) is not array.array or prompt.typecode != "I":
             raise ValueError("prompt tokens must be an array of uint32 values")
         scores = _words(request.score_tokens, "score tokens")
+        if flags & RequestFlag.SYSTEMONE_COMPAT and not scores:
+            _fail_request(
+                IssueCode.INVALID_COUNT,
+                "System One compatibility requires scores",
+                request_id,
+            )
         if scores:
             if output_tokens:
                 _fail_request(

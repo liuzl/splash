@@ -159,7 +159,8 @@ inline void splash_sparse_gather_nvfp4(
   using Bytes = SplashKvPageBytes<KVHeads, HeadDim, SplashKvNvfp4>;
   static_assert(D % (2 * Format::ScaleBlock) == 0, "head dimension is whole NVFP4 scale-block pairs");
   constexpr uint RowPairs = D / (2 * Format::ScaleBlock);
-  static_assert(Tokens * RowPairs == 256, "every thread takes a code pair");
+  // With 16 tokens only the first half of the group loads a pair.
+  static_assert(Tokens * RowPairs == 256 || Tokens * RowPairs == 128, "NVFP4 gather width");
   for (uint p = thread_index; p < Tokens * RowPairs; p += 256) {
     const uint token = p / RowPairs;
     const uint slot = token / SplashSparseBlockTokens;
@@ -320,7 +321,7 @@ inline void splash_sparse_softmax_lane(
 // publishes that metadata and
 // protects PV's stage until the next gather.
 template <uint KVHeads, uint QueryHeadsPerKVHead, uint RowsPerTile, uint HeadDim,
-          typename CacheElement, bool Located = false>
+          typename CacheElement, bool Located = false, bool Score16 = false>
 inline void splash_sparse_attention_tile(
     device bfloat *tile_queries, device const SplashKvPage *page_table,
     SplashKvLayer kv, uint kv_head, uint first_position, uint first_row, uint active_rows,
@@ -330,8 +331,11 @@ inline void splash_sparse_attention_tile(
     threadgroup SplashSparseScratch<CacheElement, QueryHeadsPerKVHead, RowsPerTile, HeadDim> &scratch,
     SplashAttentionTree tree, device const uint *attended, uint thread_index) {
   constexpr ushort M = RowsPerTile * QueryHeadsPerKVHead;
-  constexpr ushort N = SplashSparseStep<CacheElement, QueryHeadsPerKVHead>::Tokens;
-  constexpr uint Blocks = SplashSparseStep<CacheElement, QueryHeadsPerKVHead>::Blocks;
+  // Keep the normal scratch capacity. Only the scoring entry changes
+  // the online softmax grouping, never the cache layout or dispatch grid.
+  static_assert(!Score16 || is_same<CacheElement, SplashKvNvfp4>::value);
+  constexpr uint Blocks = Score16 ? 4 : SplashSparseStep<CacheElement, QueryHeadsPerKVHead>::Blocks;
+  constexpr ushort N = Blocks * SplashSparseBlockTokens;
   constexpr ushort D = HeadDim;
   constexpr bool Quantized = SplashKvFormat<CacheElement>::TokenScales;
   constexpr bool Nvfp4 = is_same<CacheElement, SplashKvNvfp4>::value;

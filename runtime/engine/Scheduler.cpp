@@ -727,6 +727,10 @@ std::optional<Scheduler::Planned> Scheduler::planPrefill(std::vector<Lane> ready
   for (auto view = ready.begin() + 1; view != ready.end(); ++view) {
     if (view->request->spec.priority != tier || lanes.size() == limits_.lanes)
       break;
+    // The shape of a shared projection changes score rounding, even if
+    // both requests are scoring. Keep each compatibility prompt alone.
+    if (leader.request->spec.soloPrefill || view->request->spec.soloPrefill)
+      continue;
     // A lane that runs in passes joins only a command that does.
     if (groups(*view) && !group)
       continue;

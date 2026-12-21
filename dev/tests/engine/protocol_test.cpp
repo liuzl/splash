@@ -30,6 +30,7 @@ using splash::ImageSpan;
 using splash::kNoMaskParent;
 using splash::RequestIgnoreEndOfSequence;
 using splash::RequestStrictThinking;
+using splash::RequestSystemOneCompat;
 using splash::RequestThinkingHeader;
 using splash::RequestThinkingReturns;
 using splash::SamplingParameters;
@@ -531,6 +532,12 @@ void testScoreRequestAndDoneLogits() {
   emptyScores.scoreTokens.clear();
   emptyScores.logicalMaxOutputTokens = 16;
   CHECK(test, roundTrip(emptyScores) == emptyScores);
+
+  RequestFrame compat = request;
+  compat.flags = RequestSystemOneCompat;
+  CHECK(test, roundTrip(compat) == compat);
+  emptyScores.flags = RequestSystemOneCompat;
+  expectRequestIssue(test, emptyScores, IssueCode::InvalidCount);
 
   RequestFrame tooFew = request;
   tooFew.scoreTokens = {32};
