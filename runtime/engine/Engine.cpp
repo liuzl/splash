@@ -24,6 +24,14 @@ constexpr double kMaskWaitMilliseconds = double(supervision::kMaskWait.count());
 // A junction costs a cached state, its capture and up to a draft window of
 // draft-context rows; a later request must save at least that much prefill.
 constexpr uint32_t kMinimumJunctionGain = model::ExecutionLimits::draftContextTokens;
+
+// Before the prompt replay page, rounded down to half a draft window.
+// Progress points remain useful for edits earlier than the final window.
+constexpr uint32_t kEditStride = model::ExecutionLimits::draftContextTokens / 2;
+static_assert(kEditStride && kEditStride % KvCache::pageTokens == 0);
+uint32_t editPoint(uint32_t replay) {
+  return replay > kMinimumJunctionGain ? (replay - 1) / kEditStride * kEditStride : 0;
+}
 // Below a whole GPU share the commands run back to back until the pause they
 // owe reaches this much, and then the GPU idles for all of it (setGpuShare):
 // a GPU that idles after every command starts each of them slower.
@@ -1418,7 +1426,16 @@ DraftContextPlan Engine::configureDraftStatePlan(Request &active,
            stateBoundary, latestReplayBoundary, config_.prefillCheckpointTokens)) {
     addStateBoundary(active, stateBoundary, checkpoint, true, true);
   }
-  if (junctionBoundary >= stateBoundary + kMinimumJunctionGain)
+  const bool edits = config_.tailEditPoint && config_.prefillCheckpointTokens &&
+                     active.replayTokens == active.promptTokens &&
+                     active.request.scoreTokens.empty() && active.request.images.empty();
+  const uint32_t point = edits ? editPoint(latestReplayBoundary) : 0;
+  if (point && !stateBoundary && !junctionBoundary)
+    addStateBoundary(active, stateBoundary, point, true, true);
+  // A real fork after the speculative point merits a precise state for
+  // subsequent turns even when it saves less than a full draft window.
+  if (junctionBoundary >= stateBoundary + kMinimumJunctionGain ||
+      (point && stateBoundary == point && junctionBoundary > point))
     addStateBoundary(active, stateBoundary, junctionBoundary, false, true);
   // The head's end, so that the next conversation sharing the head resumes there on first use. An ordinary state,
   // which a reclaim writes to the SSD as any other; it keeps the lane's last checkpoint cached (keepsCheckpoint) for
@@ -1608,7 +1625,11 @@ bool Engine::publishStateBoundary(Request &active, Request::StateBoundary object
   // junction.
   const bool replay = !checkpoint && objective.tokens == promptReplayBoundary(active);
   // It and the head's state keep the lane's checkpoint cached.
-  const bool keeps = keepsCheckpoint(active, objective);
+  // Preserve the last rolling checkpoint alongside the speculative point.
+  // Both remain disposable under pressure.
+  const bool keeps = keepsCheckpoint(active, objective) ||
+                     (config_.tailEditPoint && checkpoint &&
+                      objective.tokens == editPoint(promptReplayBoundary(active)));
   uint64_t &failures = checkpoint ? counters_.checkpointPublicationFailures
                        : replay   ? counters_.replayStatePublicationFailures
                                   : counters_.junctionMaterializationFailures;

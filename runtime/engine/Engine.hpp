@@ -82,6 +82,8 @@ struct EngineConfig final {
   SchedulerConfig scheduling;
   // The prefill checkpoint interval and the resource wait limit.
   uint32_t prefillCheckpointTokens = kPrefillCheckpointTokens;
+  // Add one optional tail edit point on a cold text generation request.
+  bool tailEditPoint = false;
   double resourceWaitTimeoutMilliseconds = kResourceWaitTimeoutMilliseconds;
   // The governor that admits the engine's memory and whose ledger holds
   // the requests' claims on it (ClaimHandle), which connectToGovernor sets.

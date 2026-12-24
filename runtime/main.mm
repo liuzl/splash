@@ -256,6 +256,8 @@ bootstrapConfig(const engine::NativeArguments &arguments) {
   config.resources.weights = arguments.weights;
   config.resources.steeringVecPaths = arguments.steeringVecPaths;
   config.nativeLoop.engine.maxContext = arguments.maxContext;
+  if (const char *value = std::getenv("SPLASH_TAIL_EDIT_POINT"))
+    config.nativeLoop.engine.tailEditPoint = std::string_view(value) == "1";
   config.nativeLoop.engine.scheduling.decodeShare = arguments.decodeShare;
   config.nativeLoop.engine.scheduling.decodeGapMilliseconds = arguments.decodeGapMilliseconds;
   config.nativeLoop.gpuSharePercent = arguments.gpuSharePercent;
