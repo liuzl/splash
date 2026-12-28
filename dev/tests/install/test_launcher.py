@@ -459,7 +459,11 @@ class LauncherTests(unittest.TestCase):
             self.assertRaises(SystemExit),
         ):
             launcher.parse_args(["serve", "--help"])
-        flags = set(re.findall(r"(?m)^  (--[a-z0-9-]+)", output.getvalue())) - {
+        flags = set(re.findall(r"(?m)^  (--[a-z0-9-]+)", output.getvalue()))
+        steering = {"--steering-vec", "--steering-alias"}
+        self.assertTrue(steering <= flags)
+        flags -= steering
+        flags -= {
             "--help",
             "--model",
             "--model-dir",

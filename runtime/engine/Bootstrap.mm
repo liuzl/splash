@@ -434,6 +434,9 @@ std::unique_ptr<ServingRuntime> ServingRuntime::start(
         .weights = &resources->releasableMemory(),
         .admit = resources->memoryGovernor().allocationAdmission(),
         .idleReleaseMilliseconds = 1000.0 * config.resources.idleReleaseSeconds};
+    config.nativeLoop.findSteeringVector = [owner = resources.get()](std::string_view name) {
+      return owner->findSteeringVector(name);
+    };
     nativeLoop = std::make_unique<NativeRuntime>(
         config.nativeLoop, resources->cache(),
         *modelRuntime, std::move(output), limits);

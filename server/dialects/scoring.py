@@ -31,6 +31,7 @@ import hashlib
 import itertools
 import json
 import math
+import os
 import string
 from array import array
 from dataclasses import dataclass
@@ -45,7 +46,7 @@ from ..errors import (
     field_error,
     remaining_request_time,
 )
-from ..protocol import MAX_SCORE_TOKENS
+from ..protocol import MAX_SCORE_TOKENS, RequestFlag
 from ..tokenization import tokenizable, unquoted
 
 LETTERS = "ABCDEFGHIJKLMNOP"
@@ -627,5 +628,7 @@ def prepare_systemone(app, body, *, deadline, disconnected):
             )
             total_tokens += len(tokens)
             job = app.score_job(tokens, slot_ids, deadline, priority, cache_salt)
+            if os.environ.get("SPLASH_SYSTEMONE_COMPAT") == "1":
+                job.flags |= RequestFlag.SYSTEMONE_COMPAT
             jobs.append((qid, spec, job))
     return jobs

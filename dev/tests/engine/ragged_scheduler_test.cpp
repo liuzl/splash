@@ -573,6 +573,20 @@ TEST(AUnitsWaitLastsOneUnitsTime) {
   }
 }
 
+TEST(SoloScorePrefill) {
+  for (uint32_t mask = 0; mask < 4; ++mask) {
+    DenseSim sim;
+    for (uint32_t lane = 0; lane < 2; ++lane) {
+      RequestSpec spec = request(lane + 1, 166);
+      spec.soloPrefill = mask & (1U << lane);
+      sim.scheduler.submit(spec);
+      sim.scheduler.resourcesReady(spec.id, 0);
+    }
+    const BatchPlan plan = sim.plan();
+    require(plan.width() == (mask ? 1U : 2U), "score isolation changed the wrong prefill batch");
+  }
+}
+
 TEST(ACommandHoldsOnePriorityTier) {
   for (const bool prefill : {true, false}) {
     DenseSim sim;

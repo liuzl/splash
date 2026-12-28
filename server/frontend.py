@@ -186,6 +186,7 @@ class GenerationOptions:
     cache_salt: int
     # None for no cap.
     thinking_token_budget: int | None
+    steering: tuple[str, float, float] = ("", 0.0, 0.0)
 
 
 class Frontend:
@@ -212,6 +213,7 @@ class Frontend:
         default_thinking_token_budget=None,
         sampling_defaults=None,
         strict_thinking="off",
+        steering_aliases=None,
     ):
         # What the engine reported when it became ready. A relaunch may lower the context: read max_context for that.
         served = backend.runtime.capabilities
@@ -248,7 +250,12 @@ class Frontend:
             raise ValueError("announce_served_name needs a served model name")
         self.response_model = names[0] if announce_served_name else model
         # The reported name comes first, as clients configure themselves from the first entry of /v1/models.
-        self.model_names = tuple(dict.fromkeys((self.response_model, model, *names)))
+        self.steering_aliases = dict(steering_aliases or {})
+        self.model_names = tuple(
+            dict.fromkeys(
+                (self.response_model, model, *names, *self.steering_aliases.keys())
+            )
+        )
         # Overrides every request's own reasoning options; None leaves them alone.
         self.reasoning_effort = reasoning_effort
         if (
@@ -1275,6 +1282,12 @@ class Frontend:
             raise APIError(400, "seed must be a 64-bit integer")
         # -1 asks for a random seed; other negative ones are taken as their 64 bits.
         seed = secrets.randbits(64) if seed == -1 else seed % 2**64
+        model_name = body.get("model")
+        preset_steering = (
+            self.steering_aliases.get(model_name, ("", 0.0, 0.0))
+            if isinstance(model_name, str)
+            else ("", 0.0, 0.0)
+        )
         return GenerationOptions(
             wire.SamplingParameters(top_k=top_k, **numbers),
             stop_sequences,
@@ -1283,6 +1296,7 @@ class Frontend:
             request_fields.priority(body),
             request_fields.cache_salt(body),
             self._thinking_token_budget(body),
+            request_fields.steering(body, preset_steering),
         )
 
     def _thinking_token_budget(self, body):
@@ -1321,6 +1335,9 @@ class Frontend:
             deadline=deadline,
             priority=options.priority,
             cache_salt=options.cache_salt,
+            steering_vector_name=options.steering[0],
+            steering_proj_scale=options.steering[1],
+            steering_add_scale=options.steering[2],
             stop_sequences=options.stop_sequences,
             flags=flags,
             public_id=secrets.token_hex(16),

@@ -66,10 +66,12 @@ enum RequestFlag : uint32_t {
   // The start is a message header whose token before the last names the recipient. Needs RequestThinkingReturns and a
   // start of at least 2 tokens.
   RequestThinkingHeader = 1U << 4,
+  RequestSystemOneCompat = 1U << 7,
 };
 
 inline constexpr uint32_t kRequestFlagBits =
-    RequestIgnoreEndOfSequence | RequestStrictThinking | RequestThinkingReturns | RequestThinkingHeader;
+    RequestIgnoreEndOfSequence | RequestStrictThinking | RequestThinkingReturns | RequestThinkingHeader |
+    RequestSystemOneCompat;
 
 // In the native request frame's order. The defaults select greedily and change no logits.
 struct SamplingParameters final {
@@ -146,6 +148,19 @@ struct ThinkingBudget final {
   bool operator==(const ThinkingBudget &) const = default;
 };
 
+// Per-request runtime activation steering parameters referencing a vector loaded
+// into LoadedModel::steeringBank.
+struct SteeringSpec final {
+  int32_t vectorId = -1;
+  float projScale = 0.0F;
+  float addScale = 0.0F;
+
+  [[nodiscard]] bool active() const noexcept {
+    return vectorId >= 0 && (projScale != 0.0F || addScale != 0.0F);
+  }
+  bool operator==(const SteeringSpec &) const = default;
+};
+
 // A view of what a model needs to activate a sequence; priority and deadline stay with the engine.
 struct ModelRequest final {
   uint64_t id = 0;
@@ -162,6 +177,7 @@ struct ModelRequest final {
   const ThinkingBudget *thinkingBudget = nullptr;
   // Prompt tokens taken from a cached state. Every image whose pixels the request omits must end within them.
   uint32_t restoredTokens = 0;
+  SteeringSpec steering{};
 };
 
 // An image, or a video's group of two frames, as the run of tokens it fills: a placeholder per merged patch group, and
@@ -796,6 +812,7 @@ public:
 class Model : public PrefillWorkSource {
 public:
   virtual ~Model() = default;
+  [[nodiscard]] virtual bool supportsSystemOneCompat() const noexcept { return false; }
   virtual void checkHealth() {}
   [[nodiscard]] virtual StateAdmission begin(const ModelRequest &request) = 0;
   // suspend returns the state buffers and keeps only the host-side sampling state; resume replays the history. A

@@ -142,6 +142,8 @@ struct RuntimeResourcesConfig {
   // Reads the current pressure level; Normal without it.
   std::function<MemoryPressure()> memoryPressure;
   std::function<bool()> cancelled;
+  // Optional SVEC0001 steering vector file paths (--steering-vec).
+  std::vector<std::string> steeringVecPaths;
 };
 
 // The model of a start as its files give it, before any weight loads.
@@ -250,6 +252,9 @@ public:
   [[nodiscard]] std::optional<model::KvHistoryStreamStats> kvHistoryStreamStats() const;
 
   [[nodiscard]] model::RuntimeContext modelContext();
+  [[nodiscard]] int32_t findSteeringVector(std::string_view name) const noexcept {
+    return model_.findSteeringVector(name);
+  }
   [[nodiscard]] ReleasableMemory &releasableMemory() noexcept { return releasableMemory_; }
   [[nodiscard]] ActualMemoryReport
   actualMemoryReport(const model::ModelMemoryActual &modelMemory) const;

@@ -26,6 +26,7 @@ class AneFfn;
 } // namespace splash::ops
 
 namespace splash::model {
+class SteeringBank;
 
 class KvBlockCache;
 class KvHistoryStream;
@@ -54,6 +55,7 @@ struct ModelLoadOptions final {
   bool expertFileCache = false;
   std::shared_ptr<SsdReaders> readers;
   gguf::Float16Weights weights = gguf::Float16Weights::Published;
+  std::vector<std::string> steeringVecPaths;
   VerifyRows verifyRows = VerifyRows::Auto;
   uint32_t lanes = ExecutionLimits::defaultLanes;
 };
@@ -66,6 +68,9 @@ struct LoadedModel final {
   DFlashDraftWeights draft;
   VisionTowerWeights vision;
   std::string manifestFingerprintSha256;
+  std::shared_ptr<const SteeringBank> steeringBank;
+
+  [[nodiscard]] int32_t findSteeringVector(std::string_view name) const noexcept;
 
   [[nodiscard]] const std::string &name() const noexcept {
     return descriptor.name;

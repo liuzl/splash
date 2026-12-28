@@ -105,6 +105,7 @@ struct AttentionVariant final {
   uint32_t windowTokens = 0;
   // Most blocks a row selects on a sparse layout; zero: unbounded.
   uint32_t selectedBlocks = 0;
+  bool scoreCompat = false;
   bool operator==(const AttentionVariant &) const = default;
 };
 
@@ -248,6 +249,7 @@ private:
   // A dense decode step's lanes run in a chunk's parts, not in tiles.
   bool laneParts_ = false;
   bool lastRows_ = false;
+  uint32_t sparseParts_ = SPLASH_SPARSE_PARTS;
 };
 
 // `rows` is the sequence's bound; `list` its first list.

@@ -33,6 +33,7 @@ namespace splash::engine {
 struct PromptIdentity final {
   std::span<const ImageSpan> images;
   CacheSalt salt;
+  bool reusePrefix = true;
 };
 
 struct CacheLookup final {

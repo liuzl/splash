@@ -47,6 +47,7 @@ struct RequestSpec final {
   RequestPriority priority = RequestPriority::Normal;
   // The prompt, and after resumeFromResources the replayed history.
   uint32_t prefillTokens = 0;
+  bool soloPrefill = false;
 };
 
 struct PrefillAdmission final {

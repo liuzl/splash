@@ -54,6 +54,8 @@ struct EngineConfig final {
   uint64_t pixelStagingBytes = kImageStagingBytes;
   SchedulerConfig scheduling;
   uint32_t prefillCheckpointTokens = kPrefillCheckpointTokens;
+  // Add one optional tail edit point on a cold text generation request.
+  bool tailEditPoint = false;
   double resourceWaitTimeoutMilliseconds = kResourceWaitTimeoutMilliseconds;
   MemoryGovernor *governor = nullptr;
   EngineSpillConfig spill;

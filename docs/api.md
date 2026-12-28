@@ -619,6 +619,23 @@ with TypeSafeClient(
   under one deadline. The response holds `model`, `answers` and `usage`, and an
   `x-typesafe-request-id` header. Prompts longer than the context are refused.
 
+### Yutu scoring and prefix reuse
+
+Both scoring routes read each prompt from the beginning. Restoring an
+intermediate state can change the option ranking. Generation still reuses
+prefixes. For System One omit top-level media fields, including empty arrays.
+
+On Apple9 with Qwen4-35B-A3B, NVFP4 KV and no YaRN, set
+`SPLASH_SYSTEMONE_COMPAT=1` before starting a matching server and engine
+to isolate each System One prefill. This uses a separate cache namespace,
+the earlier RoPE rounding, a sequential GDN plan and 16-token sparse
+attention steps. The current Qwen normalization and decay still apply.
+Check decision outcomes before enabling it. Unset it to use the default.
+
+Set `SPLASH_TAIL_EDIT_POINT=1` for an extra disposable text generation
+checkpoint before the replay boundary. It costs another state until
+reclaimed. Both options are off by default.
+
 `POST /v1/judgments` scores one [SemIf](https://github.com/TheoLeeCJ/SemIf) row of
 2 to 16 options:
 

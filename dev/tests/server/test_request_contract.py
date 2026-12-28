@@ -7,7 +7,6 @@ import json
 import select
 import socket
 import struct
-import sys
 import unittest
 from functools import partial
 from unittest import mock
@@ -533,9 +532,9 @@ class RequestContractTests(HarnessTestCase):
         for data, status, code in (
             (b"GARBAGE\r\n", 400, "invalid_request_error"),
             (b"GET / FOO/1.1\r\n", 400, "invalid_request_error"),
-            # HTTP/0.9's request line. Python before 3.13 reads headers after it.
+            # HTTP/0.9's request line. Some Python builds (including 3.13.9) still read headers.
             (
-                b"GET /\r\n" + b"\r\n" * (sys.version_info < (3, 13)),
+                b"GET /\r\n\r\n",
                 505,
                 "http_version_not_supported",
             ),

@@ -25,6 +25,25 @@ namespace {
 
 constexpr std::string_view testArea = "requests";
 
+TEST(ScorePrefillIgnoresRestoredPrefixes) {
+  test::EngineHarness h({.pages = 64});
+  const std::vector<uint32_t> prompt(193, 7);
+  for (uint64_t id = 1; id <= 4; ++id) {
+    auto r = request(id, prompt);
+    if (id == 2 || id == 3) {
+      r.maxNewTokens = 0;
+      r.scoreTokens = {1, 2};
+    }
+    h.engine.submit(std::move(r));
+    h.runUntilIdle();
+  }
+  require(h.events.completedCount == 4 && h.events.failedCount == 0,
+          "mixed score and generation requests did not complete");
+  require(h.events.starts.size() == 4 && h.events.starts[0] == 0 &&
+              h.events.starts[1] == 0 && h.events.starts[2] == 0 && h.events.starts[3] > 0,
+          "score requests must prefill from zero while generation reuses its prefix");
+}
+
 TEST(ConcurrentColdPrefixesComputeOnce) {
   test::EngineHarness h({.pages = 64});
   auto [cache, model, events, engine] = h.parts();

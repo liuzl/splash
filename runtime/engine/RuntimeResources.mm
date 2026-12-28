@@ -881,6 +881,7 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
                                .expertFileCache = config.expertFileCache,
                                .readers = readers,
                                .weights = config.weights,
+                               .steeringVecPaths = config.steeringVecPaths,
                                .verifyRows = config.verifyRows,
                                .lanes = config.lanes});
     requireLoadedModel(loaded);

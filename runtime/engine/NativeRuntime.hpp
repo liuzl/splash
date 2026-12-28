@@ -11,6 +11,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 
@@ -28,6 +29,7 @@ struct NativeLoopConfig {
   std::function<void(bool)> holdingRequests;
   std::function<uint64_t()> unixMicros = systemUnixMicros;
   std::function<double()> monotonicMilliseconds = awakeMilliseconds;
+  std::function<int32_t(std::string_view)> findSteeringVector;
 };
 
 // The Engine's failure boundary: an exception is one EngineUnhealthy event and closes the connection.

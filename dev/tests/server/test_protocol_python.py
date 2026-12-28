@@ -43,6 +43,9 @@ REQUEST_FIELDS = (
     "head_tokens",
     "thinking_start_count",
     *(f"call_opening_{at}" for at in range(5)),
+    "steering_name_bytes",
+    "steering_proj_scale",
+    "steering_add_scale",
 )
 assert len(REQUEST_FIELDS) == len(p._REQUEST.format) - 1
 OFFSET = dict(
@@ -384,6 +387,18 @@ class ProtocolPythonTests(unittest.TestCase):
             lambda: decode_event(native_peer.serialize_event(event)),
         )
 
+    def test_steering_name_precedes_span_frame_counts(self):
+        video = replace(
+            example_video_request(),
+            steering_vector_name="style",
+            steering_proj_scale=0.25,
+            steering_add_scale=-0.5,
+        )
+        data = p.serialize_message(video)
+        self.assertTrue(data.endswith(b"style" + struct.pack("<III", 1, 2, 2)))
+        ((message, _raw),) = native_peer.ClientFrameReader().feed(data)
+        self.assertEqual(message, video)
+
     def test_a_video_group_is_a_span_of_two_frames(self):
         """After the thinking tokens; images alone carry none."""
         video = example_video_request()
@@ -481,6 +496,16 @@ class ProtocolPythonTests(unittest.TestCase):
         ):
             with self.subTest(event=event):
                 self.assert_fatal_event(p.IssueCode.INVALID_COUNT, event)
+
+    def test_systemone_flag_is_score_only(self):
+        flag = p.RequestFlag.SYSTEMONE_COMPAT
+        request = replace(example_score_request(), flags=flag)
+        self.assertEqual(decode_client(p.serialize_message(request)), request)
+        self.assert_protocol_error(
+            p.FailureClass.REQUEST_ERROR,
+            p.IssueCode.INVALID_COUNT,
+            lambda: p.serialize_message(replace(example_request(), flags=flag)),
+        )
 
     def test_maximum_score_domain_roundtrips_without_truncation(self):
         request = replace(example_score_request(), score_tokens=tuple(range(255)))

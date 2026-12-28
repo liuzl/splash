@@ -136,6 +136,25 @@ ops::AttentionPlan chunkPlanOf(std::span<const kv::ChunkedPrefillParams> sequenc
   return planOf(sequences, ops::StepKind::Prefill, queryHeads, layout, kBf16, slots, test::onCores(kApple10Row, cores));
 }
 
+void checkScorePlan(kv::Layout layout) {
+  for (uint32_t rows : {1U, 4U, 8U, 9U, 166U, 2048U}) {
+    const auto seq = sequenceOf(4096, rows);
+    const auto ordinary = planOf(seq, 16, layout, kBf16, test::onCores(ops::kApple9Attention, 40));
+    const auto score = ops::PagedAttention::plan(
+        std::span(&seq, 1), 16, layout, test::onCores(ops::kApple9Attention, 40), kBf16,
+        ops::PagedAttention::workspace(ops::kAttentionSequenceSplits, 16, layout),
+        ops::StepKind::Prefill, {.selectedBlocks = 512, .scoreCompat = true});
+    require(score.splitPipeline() == ordinary.splitPipeline() + "_score16" &&
+                score.splitPipeline(true) == ordinary.splitPipeline(true) + "_score16" &&
+                score.reducePipeline() == ordinary.reducePipeline() + "_score16",
+            "System One selected the wrong attention pipeline");
+    const auto &dispatch = score.dispatches().front();
+    require(score.splitGroups(dispatch).x == layout.kvHeads * dispatch.splits &&
+                ordinary.splitGroups(dispatch).x == SPLASH_SPARSE_PARTS * layout.kvHeads * dispatch.splits,
+            "only System One may share one block list across the full tile");
+  }
+}
+
 void checkChunkPlan(uint32_t queryHeads, kv::Layout layout) {
   const bool sparse = selectsBlocks(layout);
   const uint32_t kvHeads = layout.kvHeads, group = queryHeads / kvHeads, partRows = sparse ? 4 * group : 32;
@@ -3220,6 +3239,7 @@ int main(int argc, char **argv) {
     for (const Geometry geometry : kGeometries)
       for (const kv::Format format : test::familyKvFormats(geometry)) {
         const kv::Layout layout = geometry.layout(format);
+        if (format == kv::Format::Nvfp4) checkScorePlan(layout);
         checkSplitRule(geometry.queryHeads, layout);
         checkChunkPlan(geometry.queryHeads, layout);
         checkGrouping(geometry.queryHeads, layout);

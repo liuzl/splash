@@ -4,6 +4,7 @@
 #include "model/Qwen4Exp.hpp"
 #include "model/RuntimeArenas.hpp"
 #include "model/SparseRowStore.hpp"
+#include "model/SteeringSvec.hpp"
 #include "ops/AneFfn.hpp"
 #include "ops/BlockIndexer.hpp"
 #include "ops/Embedding.hpp"
@@ -11,6 +12,7 @@
 #include "ops/NgramEmbedding.hpp"
 #include "ops/PageStorage.hpp"
 #include "ops/RowCopy.hpp"
+#include "ops/Steering.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -335,6 +337,11 @@ void Qwen4ExpTarget::addPrefillBegin(PrefillStep &step) const {
 }
 
 bool Qwen4ExpTarget::defersCombine(const PrefillStep &step, uint32_t index) const {
+  if (steeringBank_) {
+    for (const QwenTargetPrefillSequence &seq : step.sequences) {
+      if (seq.request.steering.active()) return false;
+    }
+  }
   if (!step.decode && (!step.ownScratch || index < step.rangeFirst ||
                        (index + 1 >= step.rangeEnd && step.rangeEnd != applications_.size())))
     return false;
@@ -396,6 +403,7 @@ void Qwen4ExpTarget::addPrefillLayer(PrefillStep &step, uint32_t index) const {
   // The mixer wrote its read rows alone, from row 0 on.
   addReadGather(step, h.streams, h.streams, geometry_.streamWidth(), geometry_.hyperStreamElement);
   addReadGather(step, h.weights, h.weights, geometry_.hyperConnections, ops::FloatOutput::Float32);
+  addSteering(step, index, true);
   addMix(step, layer.ffnHyper, b.normalized, {{{h.branch, h.weights}}, !defersMixer(step, index)}, h.ffnWeights);
 }
 
@@ -459,6 +467,64 @@ void Qwen4ExpTarget::addLoopProjection(PrefillStep &step, metal::MetalBuffer inp
 
 const ops::BlockMoeWeights *Qwen4ExpTarget::moe(uint32_t index) const { return &applications_[index]->ffn; }
 
+void Qwen4ExpTarget::addSteering(PrefillStep &step, uint32_t index, bool isAttn) const {
+  if (!steeringBank_ || step.sequences.empty()) return;
+  const SteeringSpec first = step.sequences.front().request.steering;
+  bool anyActive = false;
+  bool allSame = true;
+  for (const QwenTargetPrefillSequence &seq : step.sequences) {
+    if (seq.request.steering.active()) anyActive = true;
+    if (!(seq.request.steering == first)) allSame = false;
+  }
+  if (!anyActive) return;
+
+  const uint32_t layer = weights_.layout.loop().weightLayer(index);
+  const bool steerStreams = !isAttn;
+  const bool fp32 = steerStreams && geometry_.hyperStreamElement == ops::FloatOutput::Float32;
+  const uint32_t streams = steerStreams ? geometry_.hyperConnections : 1u;
+  metal::MetalBuffer target = steerStreams ? step.scratch.streams : step.scratch.branch;
+  if (allSame && first.active()) {
+    metal::MetalBuffer dir =
+        steeringBank_->layerBuffer(static_cast<uint32_t>(first.vectorId), layer, isAttn);
+    if (dir && step.rows > 0) {
+      if (dir.sizeBytes() != uint64_t{geometry_.hiddenSize} * 2)
+        throw std::invalid_argument("steering vector hidden size does not match model");
+      ops::Steering::add(step.graph, std::move(target), std::move(dir),
+                         step.outputRows() * streams, geometry_.hiddenSize,
+                         first.projScale, first.addScale, fp32);
+    }
+    return;
+  }
+
+  for (size_t i = 0; i < step.sequences.size(); ++i) {
+    const auto &seq = step.sequences[i];
+    if (!seq.request.steering.active()) continue;
+    metal::MetalBuffer dir = steeringBank_->layerBuffer(
+        static_cast<uint32_t>(seq.request.steering.vectorId), layer, isAttn);
+    if (!dir) continue;
+    if (dir.sizeBytes() != uint64_t{geometry_.hiddenSize} * 2)
+      throw std::invalid_argument("steering vector hidden size does not match model");
+    if (step.decode) {
+      ops::Steering::addLane(step.graph, target, std::move(dir),
+                             step.buffers.laneRows, seq.lane, step.decode->step.laneCap,
+                             geometry_.hiddenSize, seq.request.steering.projScale,
+                             seq.request.steering.addScale, streams, fp32);
+    } else if (seq.rows > 0) {
+      const uint32_t begin = step.readRows.empty() ? seq.rowBegin : static_cast<uint32_t>(i);
+      const uint32_t rows = step.readRows.empty() ? seq.rows : 1;
+      metal::MetalBuffer slice =
+          fp32
+              ? rowsOf<float>(target, begin * streams, rows * streams,
+                              geometry_.hiddenSize)
+              : rowsOf<uint16_t>(target, begin * streams, rows * streams, geometry_.hiddenSize);
+      ops::Steering::add(
+          step.graph, std::move(slice), std::move(dir), rows * streams,
+          geometry_.hiddenSize, seq.request.steering.projScale,
+          seq.request.steering.addScale, fp32);
+    }
+  }
+}
+
 void Qwen4ExpTarget::addPrefillExperts(PrefillStep &step, uint32_t index) const {
   const Qwen4Scratch &h = step.scratch;
   const auto &ffn = applications_[index]->ffn;
@@ -478,6 +544,7 @@ void Qwen4ExpTarget::addPrefillLayerEnd(PrefillStep &step, uint32_t index) const
   if (!defersCombine(step, index))
     ops::HyperConnection::addCombine(step.graph, h.streams, h.ffnBranch, h.ffnWeights, hyperShape(geometry_),
                                      step.outputRows());
+  addSteering(step, index, false);
   // Drafts that do not read the next mix read the mean of the layer's streams.
   if (geometry_.draftReads == DraftReads::NextMix) return;
   if (step.decode) {
@@ -544,6 +611,8 @@ std::vector<ops::AttentionBlocks> Qwen4ExpTarget::addPrefillQsa(PrefillStep &ste
                                       b.laneRows, step.layoutRows());
   }
   std::vector<ops::AttentionBlocks> blocks(step.sequences.size());
+  // Score prefill unions the whole tile's masks before softmax. One
+  // double-stride list occupies the same scratch as two half-tile lists.
   std::vector<ops::BlockListRows> sparseRows;
   ops::AttentionBlocks lists{.lists = h.qsaLists, .counts = h.qsaListCounts};
   for (size_t index = 0; index < step.sequences.size(); ++index) {

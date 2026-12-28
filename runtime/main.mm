@@ -193,6 +193,8 @@ bootstrapConfig(const engine::NativeArguments &arguments) {
   if (config.resources.cacheRoot.empty())
     config.resources.cacheRoot = config.resources.defaultCacheRoot;
   config.nativeLoop.engine.maxContext = arguments.maxContext;
+  if (const char *value = std::getenv("SPLASH_TAIL_EDIT_POINT"))
+    config.nativeLoop.engine.tailEditPoint = std::string_view(value) == "1";
   config.nativeLoop.engine.scheduling = arguments.scheduling;
   config.nativeLoop.gpuSharePercent = arguments.gpuSharePercent;
   return config;

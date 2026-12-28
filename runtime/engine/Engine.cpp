@@ -16,6 +16,14 @@ constexpr double kHealthCheckIntervalMilliseconds = 1000.0;
 constexpr double kMaskWaitMilliseconds = double(supervision::kMaskWait.count());
 // The prefill a junction must save to be worth its state and draft-context rows.
 constexpr uint32_t kMinimumJunctionGain = model::ExecutionLimits::draftContextTokens;
+
+// Before the prompt replay page, rounded down to half a draft window.
+// Progress points remain useful for edits earlier than the final window.
+constexpr uint32_t kEditStride = model::ExecutionLimits::draftContextTokens / 2;
+static_assert(kEditStride && kEditStride % KvCache::pageTokens == 0);
+uint32_t editPoint(uint32_t replay) {
+  return replay > kMinimumJunctionGain ? (replay - 1) / kEditStride * kEditStride : 0;
+}
 // The GPU idles in pauses of at least this length: after an idle, however short, a command starts slower.
 constexpr double kGpuSharePauseMilliseconds = 50.0;
 
@@ -85,6 +93,17 @@ Engine::Engine(EngineConfig config, Cache &cache, model::Model &model,
 Engine::~Engine() { config_.governor->ledger().removeSource(victims_); }
 
 void Engine::submit(EngineRequest value) {
+  const bool compat = (value.flags & RequestSystemOneCompat) != 0;
+  if (compat) {
+    if (value.scoreTokens.empty() || value.maxNewTokens)
+      throw std::invalid_argument("System One compatibility requires a score-only request");
+    // Reject at submission, before an admission exception could stop the engine.
+    if (!model_.supportsSystemOneCompat())
+      throw std::invalid_argument("System One compatibility requires Qwen4-35B NVFP4 on Apple9 without YaRN");
+    // Also isolate checkpoint writes. Score requests already skip prefix lookup.
+    value.cacheSalt.lo ^= 0x53595354454d4f4eULL;
+    value.cacheSalt.hi ^= 0x455f3138325f5631ULL;
+  }
   const auto outOfVocabulary = [&](std::span<const uint32_t> tokens) {
     return std::ranges::any_of(tokens, [&](uint32_t token) { return token >= config_.vocabularySize; });
   };
@@ -130,7 +149,8 @@ void Engine::submit(EngineRequest value) {
   requestState.request = std::move(value);
   Request &stored =
       requests_.emplace(id, std::move(requestState)).first->second;
-  scheduler_.submit({.id = id, .priority = stored.request.priority, .prefillTokens = stored.promptTokens});
+  scheduler_.submit({.id = id, .priority = stored.request.priority, .prefillTokens = stored.promptTokens,
+                     .soloPrefill = compat});
   ++counters_.submitted;
   // Only an in-process caller can submit a request carrying pixels.
   if (stored.request.imagePixels.capacity())
@@ -834,7 +854,8 @@ bool Engine::keepsCheckpoint(const Request &active, Request::StateBoundary bound
 
 uint32_t Engine::sharedPrefillBoundary(const Request &left,
                                        const Request &right) {
-  if (left.request.cacheSalt != right.request.cacheSalt)
+  if (!left.request.scoreTokens.empty() || !right.request.scoreTokens.empty() ||
+      left.request.cacheSalt != right.request.cacheSalt)
     return 0;
   const auto a = std::span<const uint32_t>(left.exactTokens).first(left.promptTokens);
   const auto b = std::span<const uint32_t>(right.exactTokens).first(right.promptTokens);
@@ -1192,7 +1213,16 @@ DraftContextPlan Engine::configureDraftStatePlan(Request &active,
            stateBoundary, latestReplayBoundary, config_.prefillCheckpointTokens)) {
     addStateBoundary(active, stateBoundary, checkpoint, true, true);
   }
-  if (junctionBoundary >= stateBoundary + kMinimumJunctionGain)
+  const bool edits = config_.tailEditPoint && config_.prefillCheckpointTokens &&
+                     active.replayTokens == active.promptTokens &&
+                     active.request.scoreTokens.empty() && active.request.images.empty();
+  const uint32_t point = edits ? editPoint(latestReplayBoundary) : 0;
+  if (point && !stateBoundary && !junctionBoundary)
+    addStateBoundary(active, stateBoundary, point, true, true);
+  // A real fork after the speculative point merits a precise state for
+  // subsequent turns even when it saves less than a full draft window.
+  if (junctionBoundary >= stateBoundary + kMinimumJunctionGain ||
+      (point && stateBoundary == point && junctionBoundary > point))
     addStateBoundary(active, stateBoundary, junctionBoundary, false, true);
   if (const uint32_t head = headBoundary(active); head > stateBoundary)
     addStateBoundary(active, stateBoundary, head, false, true);
@@ -1350,7 +1380,11 @@ bool Engine::publishStateBoundary(Request &active, Request::StateBoundary object
                                   bool fromLane, double now) {
   const bool checkpoint = objective.disposable;
   const bool replay = isReplayPoint(active, objective);
-  const bool keeps = keepsCheckpoint(active, objective);
+  // Preserve the last rolling checkpoint alongside the speculative point.
+  // Both remain disposable under pressure.
+  const bool keeps = keepsCheckpoint(active, objective) ||
+                     (config_.tailEditPoint && checkpoint &&
+                      objective.tokens == editPoint(promptReplayBoundary(active)));
   uint64_t &failures = checkpoint ? counters_.checkpointPublicationFailures
                        : replay   ? counters_.replayStatePublicationFailures
                                   : counters_.junctionMaterializationFailures;

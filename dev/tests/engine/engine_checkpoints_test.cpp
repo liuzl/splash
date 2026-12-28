@@ -1538,6 +1538,53 @@ TEST(DefaultCheckpointRestoresLatestCommittedPrefix) {
 }
 
 // No checkpoint is planned within one prefill chunk of where a request resumes or of its replay boundary.
+TEST(TailEditReclaim) {
+  GovernedHost host;
+  test::EngineHarness h({.pages = 1024,
+                         .engine = host.connect({.tailEditPoint = true}),
+                         .lanes = 1});
+  const std::vector<uint32_t> prompt(9300, 37);
+  h.engine.submit(request(1, prompt));
+  h.runUntilIdle();
+  require(h.cache.snapshot().stateCache.checkpointEntries == 2, "expected two disposable points");
+  for (uint32_t i = 1; i <= 2; ++i)
+    require(test::evictStep(h.cache).gave() &&
+                h.cache.snapshot().stateCache.checkpointEvictions == i &&
+                h.cache.lookup(prompt, {}).resumeBoundary() == 9280,
+            "tail checkpoint eviction displaced the replay state");
+}
+
+TEST(TailEditPoint) {
+  for (const bool enabled : {false, true}) {
+    test::EngineHarness h({.pages = 2048,
+                           .engine = {.tailEditPoint = enabled},
+                           .lanes = 1});
+    std::vector<uint32_t> input(9300, 17);
+    for (uint32_t id = 1; id <= 3; ++id) {
+      input[9250] = 100 + id;
+      auto req = request(id, input);
+      req.generationPromptTokens = 5;
+      h.engine.submit(std::move(req));
+      h.runUntilIdle();
+      const uint32_t expected = id == 1 ? 0 : id == 3 ? 9248 : enabled ? 9216 : 4096;
+      require(!h.events.failedCount && h.events.starts.back() == expected, "tail edit resume");
+    }
+  }
+}
+
+TEST(EditKeepsEarlierFork) {
+  test::EngineHarness h({.pages = 2048,
+                         .engine = {.tailEditPoint = true},
+                         .lanes = 1});
+  std::vector<uint32_t> input(9300, 20);
+  h.engine.submit(request(1, input));
+  h.runUntilIdle();
+  input[5600] = 42;
+  h.engine.submit(request(2, input));
+  h.runUntilIdle();
+  require(!h.events.failedCount && h.events.starts.back() == 4096, "early fork lost progress");
+}
+
 TEST(CheckpointsSkipNearResumeAndReplayBoundaries) {
   test::EngineHarness h({.pages = 1024, .lanes = 1});
   auto [cache, executor, events, engine] = h.parts();

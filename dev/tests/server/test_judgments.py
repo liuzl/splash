@@ -373,6 +373,34 @@ class JudgmentTests(HarnessTestCase):
         ]
         self.assertEqual(error["loc"], ["body", "images"])
 
+    def test_systemone_rejects_media_before_inference(self):
+        runtime = FakeRuntime(*(Plan(logits=(1.0, 0.0)) for _ in range(4)))
+        harness = self.harness(runtime, tokenizer=CharTokenizer(), max_context=8192)
+        body = {
+            "model": "test-model",
+            "state": {"images": ["metadata"]},
+            "questions": {"visible": {"type": "noul"}},
+        }
+        for media in (
+            {"images": ["red.png"]},
+            {"videos": ["clip.mp4"]},
+            {"images": {}, "videos": False},
+            {"images": []},
+        ):
+            with self.subTest(media=media):
+                status, _, payload = harness.request(
+                    "POST", "/v1/systemone", body | media
+                )
+                self.assertEqual(status, 422, payload)
+                self.assertEqual(
+                    [error["loc"] for error in json.loads(payload)["detail"]],
+                    [["body", key] for key in media],
+                )
+        self.assertEqual(runtime.requests, [])
+        status, _, payload = harness.request("POST", "/v1/systemone", body)
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(len(runtime.requests), 1)
+
     def test_systemone_singleton_domains_need_no_native_request(self):
         runtime = FakeRuntime()
         harness = self.harness(runtime, tokenizer=CharTokenizer())
@@ -451,6 +479,31 @@ class JudgmentTests(HarnessTestCase):
         self.assertEqual(len(runtime.requests), 2)
         self.assertTrue(blocked.ended.is_set())
         self.assertEqual(runtime.cancel_count, 1)
+
+    def test_compat_only_marks_systemone(self):
+        from server.protocol import RequestFlag
+
+        runtime = FakeRuntime(*(Plan(logits=(1.0, 0.0)) for _ in range(3)))
+        harness = self.harness(runtime, tokenizer=CharTokenizer(), max_context=8192)
+        body = {
+            "model": "test-model",
+            "state": "Some evidence",
+            "questions": {"first": {"type": "noul", "criteria": {}}},
+        }
+        with mock.patch.dict("os.environ", SPLASH_SYSTEMONE_COMPAT="1"):
+            self.assertEqual(harness.request("POST", "/v1/systemone", body)[0], 200)
+            self.assertEqual(
+                harness.request("POST", "/v1/judgments", judgment_body())[0], 200
+            )
+        with mock.patch.dict("os.environ", SPLASH_SYSTEMONE_COMPAT="0"):
+            self.assertEqual(harness.request("POST", "/v1/systemone", body)[0], 200)
+        self.assertEqual(
+            [
+                bool(r.frame.flags & RequestFlag.SYSTEMONE_COMPAT)
+                for r in runtime.requests
+            ],
+            [True, False, False],
+        )
 
     def test_systemone_sends_the_cache_salt(self):
         runtime = FakeRuntime(Plan(logits=(1.0, 0.0)), Plan(logits=(1.0, 0.0)))

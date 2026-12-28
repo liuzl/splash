@@ -110,6 +110,9 @@ FrameType write(Writer &out, const RequestFrame &request) {
   out.u32(static_cast<uint32_t>(thinking.start.size()));
   out.u32(request.callOpening.tag);
   for (const uint32_t token : request.callOpening.mark) out.u32(token);
+  out.u32(static_cast<uint32_t>(request.steeringVectorName.size()));
+  out.f32(request.steeringProjScale);
+  out.f32(request.steeringAddScale);
   out.words(request.promptTokens);
   for (const ImageSpan &span : request.imageSpans) {
     out.u32(span.offset);
@@ -124,6 +127,9 @@ FrameType write(Writer &out, const RequestFrame &request) {
   out.words(request.scoreTokens);
   out.words(thinking.end);
   out.words(thinking.start);
+  out.raw(std::span<const uint8_t>(
+      reinterpret_cast<const uint8_t *>(request.steeringVectorName.data()),
+      request.steeringVectorName.size()));
   if (request.flags & kSpanFramesFlag)
     for (const ImageSpan &span : request.imageSpans) out.u32(span.frames);
   return FrameType::Request;

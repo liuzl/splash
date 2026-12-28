@@ -30,6 +30,7 @@ using splash::ImageSpan;
 using splash::kNoMaskParent;
 using splash::RequestIgnoreEndOfSequence;
 using splash::RequestStrictThinking;
+using splash::RequestSystemOneCompat;
 using splash::RequestThinkingHeader;
 using splash::RequestThinkingReturns;
 using splash::SamplingParameters;
@@ -86,7 +87,10 @@ constexpr size_t thinkingBudget = cacheSalt + 16;
 constexpr size_t headTokens = thinkingBudget + 12;
 constexpr size_t thinkingStart = headTokens + 4;
 constexpr size_t callOpening = thinkingStart + 4;
-static_assert(callOpening + 20 == kRequestFixedBytes);
+constexpr size_t steeringNameBytes = callOpening + 20;
+constexpr size_t steeringProjScale = steeringNameBytes + 4;
+constexpr size_t steeringAddScale = steeringProjScale + 4;
+static_assert(steeringAddScale + 4 == kRequestFixedBytes);
 } // namespace request_offset
 
 uint32_t loadU32(const std::vector<uint8_t> &bytes, size_t offset) {
@@ -434,6 +438,11 @@ void testRequestRoundTrip() {
   CHECK(test, roundTrip(progress) == progress);
   RequestFrame video = exampleVideoRequest();
   CHECK(test, roundTrip(video, kVideoLimits) == video);
+  // An odd-length steering name leaves the trailing frame counts unaligned.
+  video.steeringVectorName = "style";
+  video.steeringProjScale = 0.25F;
+  video.steeringAddScale = -0.5F;
+  CHECK(test, roundTrip(video, kVideoLimits) == video);
   for (uint64_t id : {uint64_t{0}, uint64_t{1} << 32, std::numeric_limits<uint64_t>::max()}) {
     CHECK(test, roundTrip(StatusRequestFrame{id}) == StatusRequestFrame{id});
     CHECK(test, roundTrip(ReleaseRequestFrame{id}) == ReleaseRequestFrame{id});
@@ -521,6 +530,12 @@ void testScoreRequestAndDoneLogits() {
   emptyScores.scoreTokens.clear();
   emptyScores.logicalMaxOutputTokens = 16;
   CHECK(test, roundTrip(emptyScores) == emptyScores);
+
+  RequestFrame compat = request;
+  compat.flags = RequestSystemOneCompat;
+  CHECK(test, roundTrip(compat) == compat);
+  emptyScores.flags = RequestSystemOneCompat;
+  expectRequestIssue(test, emptyScores, IssueCode::InvalidCount);
 
   RequestFrame tooFew = request;
   tooFew.scoreTokens = {32};

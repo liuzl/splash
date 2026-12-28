@@ -203,6 +203,7 @@ QwenTarget::PrefillStep QwenTarget::prefillStep(metal::CommandGraph &graph, cons
     throw std::invalid_argument("invalid Qwen prefill chunk");
   PrefillStep step{graph, chunk.buffers, chunk.sequences, chunk.rows, kv.layers(), spilled};
   step.decode = chunk.decode;
+  step.scoreCompat = chunk.scoreCompat;
   if (step.decode && (step.decode->step.lanes != chunk.sequences.size() || step.decode->step.rows != chunk.rows))
     throw std::invalid_argument("a Qwen decode step's lanes or rows do not match its chunk");
   for (size_t index = 0; index < chunk.sequences.size(); ++index) {
@@ -242,7 +243,8 @@ void QwenTarget::planAttention(PrefillStep &step) const {
   const ops::StepKind kind = step.decode ? ops::StepKind::Decode : ops::StepKind::Prefill;
   step.attention.emplace(operators_.attention(step.attentionSequences(), geometry_.attentionQueryHeads,
                                               geometry_.kvLayout, workspace, kind,
-                                              {.selectedBlocks = geometry_.indexerTopBlocks}));
+                                              {.selectedBlocks = geometry_.indexerTopBlocks,
+                                               .scoreCompat = step.scoreCompat}));
   if (const uint32_t window = geometry_.kvLayout.windowTokens)
     step.windowedAttention.emplace(operators_.attention(step.attentionSequences(), geometry_.attentionQueryHeads,
                                                         geometry_.kvLayout, workspace, kind,
@@ -366,7 +368,7 @@ void QwenTarget::addPrefillMixer(PrefillStep &step, const QwenGdnWeights &mixer,
            mixer.mixerNorm, u16(b.gdnHidden, geometry_.attentionWidth)},
           geometry_.gdnShape(), sequence.rows, geometry_.stateLayout.format, mixer.outputHeadOrder,
           recurrentCaptures(sequence, layer), geometry_.stateLayout.cachedCodes,
-          operators_.gdnPrefill(geometry_.gdnShape()),
+          step.scoreCompat ? ops::GdnPrefillPlan{} : operators_.gdnPrefill(geometry_.gdnShape()),
           {b.linearScratch, hidden.layout, outputPlan.storageRows(), sequence.rowBegin});
     }
   }
