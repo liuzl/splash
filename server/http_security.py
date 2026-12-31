@@ -20,8 +20,9 @@ def authenticate(headers, key):
         return
     authorization = headers.get_all("Authorization", [])
     api_keys = headers.get_all("x-api-key", [])
-    # Anthropic's SDK can send both headers: each only once, and each must be the key.
-    supplied = list(api_keys)
+    goog_keys = headers.get_all("x-goog-api-key", [])
+    # Anthropic/Gemini SDKs can send multiple headers: each only once, and each must be the key.
+    supplied = list(api_keys) + list(goog_keys)
     for header in authorization:
         scheme, separator, value = header.partition(" ")
         supplied.append(value if separator and scheme.lower() == "bearer" else None)
@@ -29,6 +30,7 @@ def authenticate(headers, key):
         not supplied
         or len(authorization) > 1
         or len(api_keys) > 1
+        or len(goog_keys) > 1
         or not all(
             value is not None and hmac.compare_digest(value.encode(), key.encode())
             for value in supplied

@@ -959,6 +959,12 @@ ROUTES = {
     ("POST", "/v1/messages/count_tokens"): Route(
         dialects.anthropic.post_count_tokens, dialects.anthropic.ERRORS
     ),
+    ("POST", dialects.gemini.GENERATE_PATH): Route(
+        dialects.gemini.post_generate, dialects.gemini.ERRORS, inference=True
+    ),
+    ("POST", dialects.gemini.COUNT_TOKENS_PATH): Route(
+        dialects.gemini.post_count_tokens, dialects.gemini.ERRORS
+    ),
     ("POST", "/tokenize"): Route(FrontendHandler._post_tokenize),
     ("POST", "/apply-template"): Route(FrontendHandler._post_apply_template),
     ("POST", "/v1/judgments"): Route(dialects.scoring.post_judgments, inference=True),
@@ -997,6 +1003,8 @@ def path_errors(path):
         return route.errors
     if path.startswith("/v1/messages/"):
         return dialects.anthropic.ERRORS
+    if path.startswith("/v1beta/models/"):
+        return dialects.gemini.ERRORS
     return OPENAI_ERRORS
 
 
