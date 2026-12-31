@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import re
 from collections import defaultdict, deque
 from functools import partial
@@ -148,23 +147,17 @@ def _parse_generation_config(body: dict) -> dict:
             raise APIError(400, "'generationConfig.maxOutputTokens' must be a positive integer")
         out["max_completion_tokens"] = mt
 
-    if "temperature" in gc and gc["temperature"] is not None:
-        temp = gc["temperature"]
-        if isinstance(temp, bool) or not isinstance(temp, (int, float)) or not math.isfinite(temp) or temp < 0:
-            raise APIError(400, "'generationConfig.temperature' must be a non-negative number")
-        out["temperature"] = float(temp)
-
-    if "topP" in gc and gc["topP"] is not None:
-        tp = gc["topP"]
-        if isinstance(tp, bool) or not isinstance(tp, (int, float)) or not math.isfinite(tp) or not (0 < tp <= 1):
-            raise APIError(400, "'generationConfig.topP' must be in (0, 1]")
-        out["top_p"] = float(tp)
-
-    if "presencePenalty" in gc and gc["presencePenalty"] is not None:
-        pp = gc["presencePenalty"]
-        if isinstance(pp, bool) or not isinstance(pp, (int, float)) or not math.isfinite(pp) or not (-2 <= pp <= 2):
-            raise APIError(400, "'generationConfig.presencePenalty' must be in [-2, 2]")
-        out["presence_penalty"] = float(pp)
+    for gemini_name, chat_name in (
+        ("temperature", "temperature"),
+        ("topP", "top_p"),
+        ("presencePenalty", "presence_penalty"),
+    ):
+        if gemini_name in gc and gc[gemini_name] is not None:
+            value = gc[gemini_name]
+            refusal = request_fields.sampling_refusal(chat_name, value)
+            if refusal is not None:
+                raise APIError(400, f"'generationConfig.{gemini_name}' must be {refusal}")
+            out[chat_name] = float(value)
 
     if "stopSequences" in gc and gc["stopSequences"] is not None:
         ss = gc["stopSequences"]
@@ -186,7 +179,7 @@ def _parse_generation_config(body: dict) -> dict:
             out["chat_template_kwargs"] = {"enable_thinking": False}
         elif isinstance(budget, int) and budget > 0:
             out["chat_template_kwargs"] = {"enable_thinking": True}
-            out["thinking_budget"] = budget
+            out["thinking_token_budget"] = budget
         elif inc is True or (isinstance(lvl, str) and lvl):
             out["chat_template_kwargs"] = {"enable_thinking": True}
 

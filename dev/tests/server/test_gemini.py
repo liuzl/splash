@@ -207,6 +207,31 @@ class TestGeminiDialect(unittest.TestCase):
         self.assertEqual(chat["chat_template_kwargs"], {"enable_thinking": False})
         self.assertEqual(chat["response_format"], {"type": "json_object"})
 
+        chat_tb = gemini.to_chat_body(
+            {
+                "contents": [{"role": "user", "parts": [{"text": "Think"}]}],
+                "generationConfig": {"thinkingConfig": {"thinkingBudget": 128}},
+            }
+        )
+        self.assertEqual(chat_tb["chat_template_kwargs"], {"enable_thinking": True})
+        self.assertEqual(chat_tb["thinking_token_budget"], 128)
+
+        chat_lvl = gemini.to_chat_body(
+            {
+                "contents": [{"role": "user", "parts": [{"text": "Think"}]}],
+                "generationConfig": {"thinkingConfig": {"thinkingLevel": "MEDIUM"}},
+            }
+        )
+        self.assertEqual(chat_lvl["chat_template_kwargs"], {"enable_thinking": True})
+
+        with self.assertRaises(APIError):
+            gemini.to_chat_body(
+                {
+                    "contents": [{"role": "user", "parts": [{"text": "Hi"}]}],
+                    "generationConfig": {"temperature": 2.5},
+                }
+            )
+
         with self.assertRaises(APIError):
             gemini.to_chat_body({"contents": []})
         with self.assertRaises(APIError):
@@ -264,6 +289,76 @@ class TestGeminiDialect(unittest.TestCase):
         self.assertEqual(
             err_payload,
             {"error": {"code": 400, "message": "bad input", "status": "INVALID_ARGUMENT"}},
+        )
+
+    def test_stream_emits_thought_text_and_final_function_call(self):
+        events = []
+        started = []
+        result = SimpleNamespace(
+            reason="stop",
+            prompt_tokens=20,
+            completion_tokens=10,
+            cache=SimpleNamespace(matched_tokens=5),
+        )
+        collected = SimpleNamespace(
+            result=result,
+            reasoning="Let me check.",
+            content="Done.",
+            tool_calls=[
+                {
+                    "id": "call_2",
+                    "type": "function",
+                    "function": {"name": "read_demo", "arguments": '{"path":"/tmp/a"}'},
+                }
+            ],
+        )
+
+        class FakeExchange:
+            def start_event_stream(self):
+                started.append(True)
+
+            def sse(self, payload):
+                events.append(payload)
+
+            def sse_keepalive(self):
+                pass
+
+            def collect(self, _job, *, on_start, streaming, on_text, on_tool_delta, on_idle):
+                self.assert_true = streaming
+                on_start()
+                on_text("reasoning_content", "Let me check.")
+                on_text("content", "Done.")
+                on_tool_delta({})
+                return collected
+
+            def guarded_stream(self, _job, run, _send_error):
+                run()
+
+        gemini.stream(FakeExchange(), SimpleNamespace(reasoning_tokens=4))
+        self.assertEqual(started, [True])
+        self.assertEqual(len(events), 3)
+        self.assertEqual(
+            events[0]["candidates"][0]["content"]["parts"],
+            [{"thought": True, "text": "Let me check."}],
+        )
+        self.assertEqual(
+            events[1]["candidates"][0]["content"]["parts"],
+            [{"text": "Done."}],
+        )
+        self.assertEqual(
+            events[2]["candidates"][0]["content"]["parts"][0]["functionCall"],
+            {"id": "call_2", "name": "read_demo", "args": {"path": "/tmp/a"}},
+        )
+        self.assertEqual(events[2]["candidates"][0]["finishReason"], "STOP")
+        self.assertEqual(
+            events[2]["usageMetadata"],
+            {
+                "promptTokenCount": 20,
+                "candidatesTokenCount": 6,
+                "thoughtsTokenCount": 4,
+                "cachedContentTokenCount": 5,
+                "totalTokenCount": 30,
+            },
         )
 
 
