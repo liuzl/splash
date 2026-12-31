@@ -486,7 +486,8 @@ def stream(exchange, job):
             streaming=True,
             on_text=on_text,
             on_tool_delta=lambda _delta: None,
-            on_idle=exchange.sse_keepalive,
+            # agy's SSE parser rejects SSE comment lines (": splash-keepalive").
+            on_idle=lambda: exchange.sse({"candidates": []}),
         )
         fc_parts = [_function_call_part(tc) for tc in (collected.tool_calls or ())]
         exchange.sse(
